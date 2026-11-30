@@ -27,11 +27,10 @@ test('withHooks sources the env file on its own line ahead of the command', () =
   expect(withHooks('git commit -m x', "C:/it's/git-env")).toBe(". 'C:/it'\\''s/git-env'\ngit commit -m x")
 })
 
-test('the generated scan also checks the working-tree copy of every staged file', () => {
+test('the generated scan reads staged blobs only, not working-tree copies', () => {
   const script = scanScript(buildTable('').table)
-  expect(script).toContain('wt_list typed')
-  expect(script).toContain('FNR <= 4 && index($0, ENVIRON["M"])')
-  expect(script).toContain('done <<< "$staged"')
+  expect(script).not.toContain('wt_list')
+  expect(script).not.toContain('working-tree sentinel check failed')
   expect(script).not.toContain('[ -n "$marked" ] || exit 0')
 })
 

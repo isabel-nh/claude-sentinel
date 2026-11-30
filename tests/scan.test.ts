@@ -86,21 +86,7 @@ test('final: an unreadable non-text blob fails the scan rather than passing it',
   expect(await scanStagedOrFail(host, 'C:/r', BUILTIN_TABLE)).toBeUndefined()
 })
 
-// repoGit with a top-level directory, for the working-tree comparison.
-function topGit(repo: Repo, top: string) {
-  const inner = repoGit(repo)
-  return (args: readonly string[]): RunResult => (args[0] === 'rev-parse' && args.includes('--show-toplevel') ? ok(`${top}\n`) : inner(args))
-}
-
-test('scanStaged reports a clean blob whose working-tree copy carries the sentinel', async () => {
-  const host = fakeHost({
-    git: topGit({ staged: ['a.cs', 'b.cs'], text: { 'a.cs': 'x\n', 'b.cs': 'y\n' } }, 'C:/r'),
-    files: { 'C:/r/a.cs': `${S}\nx\n`, 'C:/r/b.cs': 'y\n' },
-  })
-  expect(await scanStaged(host, 'C:/r/sub', BUILTIN_TABLE)).toEqual(['a.cs'])
-})
-
-test('scanStaged skips the working-tree comparison when the top is unknown', async () => {
+test('scanStaged passes a clean blob whose working-tree copy carries the sentinel', async () => {
   const host = fakeHost({ git: repoGit({ staged: ['a.cs'], text: { 'a.cs': 'x\n' } }), files: { 'C:/r/a.cs': `${S}\nx\n` } })
   expect(await scanStaged(host, 'C:/r', BUILTIN_TABLE)).toEqual([])
 })

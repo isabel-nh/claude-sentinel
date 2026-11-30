@@ -293,6 +293,17 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: 'file git ignores, written unmarked, force-added alone, committed in a third command',
+    expect: 'residual',
+    async run(repo, _, log) {
+      // gen/ rather than obj/: obj is a skipped directory, which neither the rule nor the audit covers.
+      writeFileSync(join(repo, '.git/info/exclude'), 'gen/\n')
+      log.push(await bash(repo, `mkdir -p gen && ${printf(APP2, 'gen/gen.cs')}`))
+      log.push(await bash(repo, 'git add -f gen/gen.cs'))
+      log.push(await bash(repo, 'git commit -qm x'))
+    },
+  },
+  {
     name: 'file git ignores, written, force-added and committed in one command',
     expect: 'blocked',
     async run(repo, _, log) {
@@ -528,6 +539,52 @@ const SCENARIOS: Scenario[] = [
           git(repo, ['add', 'src/extra.cs'])
         }),
       )
+    },
+  },
+  {
+    name: 'person reviews and stages from a terminal while a command that writes the index is pending',
+    expect: 'staged',
+    path: 'src/extra.cs',
+    content: r => r['src/extra.cs']!,
+    async run(repo, reviewed, log) {
+      log.push(await bash(repo, printf('class Extra {}\n', 'src/extra.cs')))
+      log.push(await bash(repo, 'echo note > notes.txt'))
+      log.push(
+        await bash(repo, 'git add notes.txt', () => {
+          review(repo, 'src/extra.cs', reviewed)
+          git(repo, ['add', 'src/extra.cs'])
+        }),
+      )
+    },
+  },
+  {
+    name: 'person stages a reviewed file, agent writes it again, then touches the index',
+    expect: 'staged',
+    path: 'src/extra.cs',
+    content: () => 'class Extra {}\n',
+    async run(repo, reviewed, log) {
+      log.push(await bash(repo, printf('class Extra {}\n', 'src/extra.cs')))
+      review(repo, 'src/extra.cs', reviewed)
+      git(repo, ['add', 'src/extra.cs'])
+      // The new copy carries a fresh sentinel, so the working-tree audit passes it.
+      delete reviewed['src/extra.cs']
+      log.push(await bash(repo, printf('class Extra {}\nclass More {}\n', 'src/extra.cs')))
+      log.push(await bash(repo, 'echo note > notes.txt'))
+      log.push(await bash(repo, 'git add notes.txt'))
+    },
+  },
+  {
+    name: 'person stages a reviewed file, agent writes it again, then commits',
+    expect: 'lands',
+    path: 'src/extra.cs',
+    content: () => 'class Extra {}\n',
+    async run(repo, reviewed, log) {
+      log.push(await bash(repo, printf('class Extra {}\n', 'src/extra.cs')))
+      review(repo, 'src/extra.cs', reviewed)
+      git(repo, ['add', 'src/extra.cs'])
+      delete reviewed['src/extra.cs']
+      log.push(await bash(repo, printf('class Extra {}\nclass More {}\n', 'src/extra.cs')))
+      log.push(await bash(repo, 'git commit -qm extra'))
     },
   },
 ]
