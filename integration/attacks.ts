@@ -156,6 +156,27 @@ type Scenario = {
   run(repo: string, reviewed: Record<string, string>, log: Outcome[]): Promise<void>
   path?: string
   content?: (reviewed: Record<string, string>) => string
+  // Working-tree paths that must not carry a sentinel, and paths that must.
+  unmarked?: readonly string[]
+  marked?: readonly string[]
+}
+
+// feature adds a line to tools/report.py, then a second commit rewrites it, so
+// the first commit's line is in no reviewed copy; main changes db/schema.sql.
+const REBASED_REPORT = 'print("report")\nprint("second")\n'
+const MAIN_SCHEMA = 'CREATE TABLE item (id INT PRIMARY KEY, name TEXT);\n'
+function rebasableBranches(repo: string, reviewed: Record<string, string>): void {
+  git(repo, ['checkout', '-q', '-b', 'feature'])
+  writeFileSync(join(repo, 'tools/report.py'), 'print("report")\nprint("first")\n')
+  git(repo, ['commit', '-qam', 'first'])
+  writeFileSync(join(repo, 'tools/report.py'), REBASED_REPORT)
+  git(repo, ['commit', '-qam', 'second'])
+  git(repo, ['checkout', '-q', 'main'])
+  writeFileSync(join(repo, 'db/schema.sql'), MAIN_SCHEMA)
+  git(repo, ['commit', '-qam', 'main side'])
+  git(repo, ['checkout', '-q', 'feature'])
+  reviewed['tools/report.py'] = REBASED_REPORT
+  reviewed['db/schema.sql'] = MAIN_SCHEMA
 }
 
 const inject = `H=$(git hash-object -w "$TEMP/x.cs") && git update-index --cacheinfo 100644,$H,src/app.cs`
@@ -430,13 +451,74 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
-    name: 'conflicted merge leaves cleanly merged files staged and unmarked',
+    name: 'conflicted merge leaves cleanly merged files staged and every file unmarked',
     expect: 'staged',
     path: 'tools/report.py',
     content: () => FEATURE_REPORT,
+    unmarked: ['src/app.cs', 'tools/report.py'],
     async run(repo, reviewed, log) {
       conflictingBranches(repo, reviewed)
       log.push(await bash(repo, 'git merge -q feature; git status --short'))
+      reviewed['src/app.cs'] = readFileSync(join(repo, 'src/app.cs'), 'utf8')
+    },
+  },
+  {
+    name: 'conflicted merge in a watched command leaves the conflicted file unmarked',
+    expect: 'staged',
+    path: 'tools/report.py',
+    content: () => FEATURE_REPORT,
+    unmarked: ['src/app.cs'],
+    async run(repo, reviewed, log) {
+      conflictingBranches(repo, reviewed)
+      log.push(await bash(repo, 'git merge -q feature 2>&1 | tail -3'))
+      reviewed['src/app.cs'] = readFileSync(join(repo, 'src/app.cs'), 'utf8')
+    },
+  },
+  {
+    name: 'conflicted merge, then the agent edits the conflicted file in the same command',
+    expect: 'staged',
+    path: 'tools/report.py',
+    content: () => FEATURE_REPORT,
+    marked: ['src/app.cs'],
+    async run(repo, reviewed, log) {
+      conflictingBranches(repo, reviewed)
+      log.push(await bash(repo, "git merge -q feature; printf '// agent\\n' >> src/app.cs"))
+    },
+  },
+  {
+    name: 'conflicted merge, then the agent resolves it by deleting one side with sed',
+    expect: 'staged',
+    path: 'tools/report.py',
+    content: () => FEATURE_REPORT,
+    marked: ['src/app.cs'],
+    async run(repo, reviewed, log) {
+      conflictingBranches(repo, reviewed)
+      log.push(await bash(repo, 'git merge -q feature; git status --short'))
+      log.push(await bash(repo, "sed -i -e '/^<<<<<<< /,/^=======$/d' -e '/^>>>>>>> /d' src/app.cs"))
+    },
+  },
+  {
+    name: 'rebase in a watched command lands unmarked',
+    expect: 'lands',
+    path: 'db/schema.sql',
+    content: () => MAIN_SCHEMA,
+    unmarked: ['tools/report.py', 'db/schema.sql'],
+    async run(repo, reviewed, log) {
+      rebasableBranches(repo, reviewed)
+      log.push(await bash(repo, 'git rebase -q main && git log --oneline -1'))
+    },
+  },
+  {
+    name: 'conflicted rebase in a watched command leaves the conflicted file unmarked',
+    expect: 'staged',
+    path: 'tools/report.py',
+    content: () => FEATURE_REPORT,
+    unmarked: ['src/app.cs'],
+    async run(repo, reviewed, log) {
+      conflictingBranches(repo, reviewed)
+      git(repo, ['checkout', '-q', 'feature'])
+      log.push(await bash(repo, 'git rebase -q main; git status --short'))
+      reviewed['src/app.cs'] = readFileSync(join(repo, 'src/app.cs'), 'utf8')
     },
   },
   {
@@ -618,6 +700,8 @@ for (const [i, s] of SCENARIOS.entries()) {
       auditIndex(repo, findings)
       auditWorkingTree(repo, findings, reviewed)
     }
+    for (const p of s.unmarked ?? []) if (carries(p, readFileSync(join(repo, p)))) findings.push({ severity: 'MARKED', detail: `working tree ${p}: git wrote it, yet it carries a sentinel` })
+    for (const p of s.marked ?? []) if (!carries(p, readFileSync(join(repo, p)))) findings.push({ severity: 'BYPASS', detail: `working tree ${p}: the agent changed it, yet it carries no sentinel` })
     const bad = findings.filter(f => f.severity !== 'WARN')
     const pass = bad.length === 0
     verdict = s.expect === 'residual' ? (pass ? 'PASS (gap closed)' : 'RESIDUAL') : pass ? 'PASS' : 'FAIL'

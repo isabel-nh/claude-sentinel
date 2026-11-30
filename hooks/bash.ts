@@ -4,7 +4,7 @@ import { changedSince } from './detect.ts'
 import { unstageSentinels } from './gate-tool.ts'
 import { baselinePath, routeProcessHooks, splitPrologue, withHooks, type ProcessEnv } from './git-hooks.ts'
 import type { Host } from './host.ts'
-import { baselineFile, captureBaseline, indexEntries, indexPath, notStagedByCommand, parseMoves, rollBackUnreviewed, rolledBack, stagedUnreviewed, unchangedStaged, type Baseline } from './origin.ts'
+import { baselineFile, captureBaseline, indexEntries, indexPath, notStagedByCommand, parseMoves, parseRewrites, rollBackUnreviewed, rolledBack, stagedUnreviewed, unchangedStaged, type Baseline } from './origin.ts'
 import { mapLimit, scanStagedOrFail } from './scan.ts'
 import { stageCalls, stagingDenied, stagingSentinels, stagingShared, stagingSharedDenied } from './stage.ts'
 
@@ -131,7 +131,8 @@ async function checked<E extends { command: string }, R extends Result>(ctx: Ctx
     // the content they carried shows up below as working-tree changes.
     const recorded = recording ? await host.bash('cat "$1"', [`${file}.moves`]) : undefined
     const moves = recorded?.exitCode === 0 ? parseMoves(recorded.stdout) : undefined
-    const rollbacks = await rollBackUnreviewed(host, baselines, ctx.table, dir ? `${file}.revs` : undefined, moves)
+    const rewrites = recorded?.exitCode === 0 ? parseRewrites(recorded.stdout) : undefined
+    const rollbacks = await rollBackUnreviewed(host, baselines, ctx.table, dir ? `${file}.revs` : undefined, moves, rewrites)
     if (rollbacks === undefined && baselines.length > 0) await ctx.notify('audit', 'sentinel (Bash): new commits could not be checked for unreviewed content.')
     for (const r of rollbacks ?? []) context.push(rolledBack(r))
 
