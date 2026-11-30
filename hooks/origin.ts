@@ -280,8 +280,18 @@ export function parseMoves(text: string): Move[] {
   return text
     .split(/\r?\n/)
     .map(l => l.split('\t'))
-    .filter(f => f.length === 5 && f[0] !== '')
+    // TODO: remove — `rewrite` lines from the post-rewrite shim are not ref moves; parseRewrites reads them, keyed new commit to old commit.
+    .filter(f => f.length === 5 && f[0] !== '' && f[0] !== 'rewrite')
     .map(([ref, old, next, common, top]) => ({ ref: ref!, old: sha(old!), new: sha(next!), common: normalizeDrive(common!), top: normalizeDrive(top!) }))
+}
+
+// Rebase replays: each new commit mapped to the commit it replays.
+export function parseRewrites(text: string): Map<string, string> {
+  const sha = (s: string) => /^[0-9a-f]{40,64}$/.test(s) && !NULL_SHA.test(s)
+  const out = new Map<string, string>()
+  for (const f of text.split(/\r?\n/).map(l => l.split('\t')))
+    if (f.length === 5 && f[0] === 'rewrite' && sha(f[1]!) && sha(f[2]!)) out.set(f[2]!, f[1]!)
+  return out
 }
 
 const same = (a: string, b: string) => a.replace(/\/$/, '').toLowerCase() === b.replace(/\/$/, '').toLowerCase()
@@ -296,20 +306,20 @@ function movesOf(moves: readonly Move[], common: string, ref: string): Move[] {
 // New commits on a tip: not reachable from any branch, worktree HEAD, remote
 // or tag that existed before. The exclusions go through a file, as a
 // repository may hold more refs than a command line does.
-async function newCommits(host: Host, repo: string, tip: string, exclude: readonly string[], scratch: string): Promise<string[] | undefined> {
-  if (!(await host.writeText(scratch, `${[tip, ...exclude.map(s => `^${s}`)].join('\n')}\n`))) return undefined
+async function newCommits(host: Host, repo: string, tip: string | readonly string[], exclude: readonly string[], scratch: string): Promise<string[] | undefined> {
+  if (!(await host.writeText(scratch, `${[...[tip].flat(), ...exclude.map(s => `^${s}`)].join('\n')}\n`))) return undefined
   const r = await host.bash(`git -C "$1" rev-list --max-count=${MAX_NEW_COMMITS + 1} --stdin < "$2"`, [repo, scratch])
   if (r.exitCode !== 0) return undefined
   const shas = r.stdout.split(/\r?\n/).filter(s => /^[0-9a-f]{40,64}$/.test(s))
   return shas.length > MAX_NEW_COMMITS ? undefined : shas
 }
 
-async function commitFailures(host: Host, repo: string, sha: string, baselines: readonly Baseline[], table: Table, cache: Blobs): Promise<string[]> {
+async function commitFailures(host: Host, repo: string, sha: string, baselines: readonly Baseline[], table: Table, cache: Blobs, replayed?: string): Promise<string[]> {
   const parents = (await host.git(['rev-list', '--parents', '-n', '1', sha], repo)).stdout.trim().split(/\s+/).slice(1)
   const args = parents.length === 0 ? ['diff-tree', '--root', sha] : ['diff-tree', parents[0]!, sha]
   const r = await host.git([...args, '-r', '-z', '--no-abbrev', '--no-commit-id', '--no-renames'], repo)
   if (r.exitCode !== 0) return []
-  const others = parents.slice(1)
+  const others = [...parents.slice(1), ...(replayed === undefined ? [] : [replayed])]
   const known = async (path: string) => (await Promise.all(others.map(p => rev(host, repo, `${p}:${path}`)))).filter((b): b is string => b !== undefined)
   return failing(host, repo, parseRaw(r.stdout), baselines, table, known, cache)
 }
@@ -328,7 +338,7 @@ const tipsOf = async (host: Host, repo: string, pattern: string) => {
 // (a person committing from a terminal while the command ran) is left alone,
 // and commits already on a ref when the command first moved it are not judged.
 // undefined: no record, every moved ref is judged.
-export async function rollBackUnreviewed(host: Host, baselines: readonly Baseline[], table: Table, scratch: string | undefined, moves?: readonly Move[]): Promise<Rollback[] | undefined> {
+export async function rollBackUnreviewed(host: Host, baselines: readonly Baseline[], table: Table, scratch: string | undefined, moves?: readonly Move[], rewrites?: ReadonlyMap<string, string>): Promise<Rollback[] | undefined> {
   if (host.gitBash === undefined || scratch === undefined) return undefined
   const groups = new Map<string, Baseline[]>()
   for (const b of baselines) groups.set(b.common, [...(groups.get(b.common) ?? []), b])
@@ -350,9 +360,15 @@ export async function rollBackUnreviewed(host: Host, baselines: readonly Baselin
       }
       const fresh = await newCommits(host, repo, tip, old === undefined ? exclude : [...exclude, old], scratch)
       if (fresh === undefined) return undefined
+      const olds = [...new Set(fresh.map(s => rewrites?.get(s)).filter((s): s is string => s !== undefined))]
+      const madeHere = olds.length === 0 ? [] : await newCommits(host, repo, olds, exclude, scratch)
+      const replayed = (sha: string) => {
+        const old = rewrites?.get(sha)
+        return old === undefined || madeHere === undefined || madeHere.includes(old) ? undefined : old
+      }
       const bad = new Map<string, string[]>()
       for (const sha of fresh) {
-        const paths = await commitFailures(host, repo, sha, group, table, cache)
+        const paths = await commitFailures(host, repo, sha, group, table, cache, replayed(sha))
         if (paths.length > 0) bad.set(sha, paths)
       }
       if (bad.size === 0) continue

@@ -24,12 +24,36 @@ export type Snapshot = ReadonlyMap<string, string>
 const MAX_SNAPSHOT = 2000
 const CHUNK = 150
 
-async function dirtyTyped(host: Host, root: string, table: Table): Promise<string[] | undefined> {
+async function dirtyEntries(host: Host, root: string, table: Table): Promise<StatusEntry[] | undefined> {
   const r = await host.git(['status', '--porcelain', '-uall', '-z'], root)
   if (r.exitCode !== 0) return undefined
-  return parseStatusZ(r.stdout)
-    .filter(({ y, path }) => y !== ' ' && resolve(table, path) !== undefined && !isPruned(path))
-    .map(e => e.path)
+  return parseStatusZ(r.stdout).filter(({ y, path }) => y !== ' ' && resolve(table, path) !== undefined && !isPruned(path))
+}
+
+async function dirtyTyped(host: Host, root: string, table: Table): Promise<string[] | undefined> {
+  return (await dirtyEntries(host, root, table))?.map(e => e.path)
+}
+
+const UNMERGED = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU'])
+const CONFLICT_MARKER = /^(?:(?:<{7}|>{7}|\|{7})(?: .*)?|={7})$/
+const textLines = (text: string) => text.split('\n').map(l => l.replace(/\r$/, ''))
+
+// A conflicted path whose working-tree copy git wrote. A content conflict
+// (both sides changed it) still holds its markers, and every other line comes
+// from one of the path's index stages. A delete/modify conflict holds one
+// stage exactly. A resolution (markers gone) or an added line fails, and the
+// file gets its sentinel as any other.
+export async function gitConflictCopy(host: Host, root: string, entry: StatusEntry): Promise<boolean> {
+  const status = `${entry.x}${entry.y}`
+  if (!UNMERGED.has(status)) return false
+  const work = await host.bash('cat -- "$1"', [`${root}/${entry.path}`])
+  if (work.exitCode !== 0 || work.stdout.includes('\u0000')) return false
+  const stages = (await Promise.all([1, 2, 3].map(n => host.git(['cat-file', 'blob', `:${n}:${entry.path}`], root)))).filter(s => s.exitCode === 0)
+  const lines = textLines(work.stdout)
+  if (status !== 'UU' && status !== 'AA') return stages.some(s => textLines(s.stdout).join('\n') === lines.join('\n'))
+  const seen = new Set(stages.flatMap(s => textLines(s.stdout)))
+  const marked = lines.some(l => l.startsWith('<'.repeat(7))) && lines.some(l => l.startsWith('>'.repeat(7)))
+  return marked && lines.every(l => l === '' || seen.has(l) || CONFLICT_MARKER.test(l))
 }
 
 // Raw bytes (--no-filters), one hash per path; undefined unless every path
@@ -60,8 +84,10 @@ export async function snapshot(host: Host, root: string, table: Table): Promise<
 // modification time (a rename keeps it, `touch -d` resets it). Without one:
 // files modified after `start`.
 export async function changedSince(host: Host, root: string, start: number, table: Table, before?: Snapshot): Promise<string[]> {
-  const paths = await dirtyTyped(host, root, table)
-  if (paths === undefined) return []
+  const entries = await dirtyEntries(host, root, table)
+  if (entries === undefined) return []
+  const conflicts = await Promise.all(entries.map(e => gitConflictCopy(host, root, e)))
+  const paths = entries.filter((_, i) => !conflicts[i]).map(e => e.path)
   if (before !== undefined) {
     const known = paths.filter(p => before.has(p))
     const hashes = await hashAll(host, root, known)

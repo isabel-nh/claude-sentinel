@@ -53,6 +53,8 @@ Files that git does not commit get no sentinel: files outside a git working tree
 
 Commands that move many files at once without authoring them (`pull`, `merge`, `rebase`, `checkout`, `stash`, `reset`, `cherry-pick` and similar) are left alone. A command counts as one of these only when every segment is such a git call or a `cd`: a verb in a comment, or chained after a write (`sed -i … x.cs && git stash list`), does not exempt the command. `git am` and `git apply` are not on the list, because they author content from a patch.
 
+A merge, rebase or cherry-pick inside a watched command (`git merge x 2>&1 | tail`, `git rebase main && git log`) does not mark the files it writes either. A conflicted file gets no sentinel while it is as git wrote it. For a content conflict, the file still holds its conflict markers, and every other line is a line of one of its index stages (base, ours, theirs). For a delete/modify conflict, the file is an exact copy of one stage. A resolution gets the sentinel, whatever tool writes it: Write, Edit, or a Bash command that removes the markers (`sed`) or adds a line.
+
 ### The review-origin rule
 
 The sentinel is inserted only into files Claude writes in the working tree. Content that goes straight into the index or into a commit (`git update-index --cacheinfo`, an alternate `GIT_INDEX_FILE`, a patch applied with `--cached`, a temporary worktree) never passes through the working tree and so never gets the line. The review-origin rule closes that path. Each line that a staged or committed covered file adds must already exist in the file's reviewed copy. The reviewed copy is one of two things:
@@ -60,7 +62,7 @@ The sentinel is inserted only into files Claude writes in the working tree. Cont
 - the working-tree copy as it stood before the command, provided that copy carries no sentinel;
 - the file at `HEAD` when the command started.
 
-Lines from a path deleted in the same change count too, so a `git mv` passes. For a merge commit, lines from its other parents count as well. Line endings are not compared: a CRLF working-tree line matches the same LF line in the index, as under `core.autocrlf`. Binary content passes only as an exact copy.
+Lines from a path deleted in the same change count too, so a `git mv` passes. For a merge commit, lines from its other parents count as well. For a commit that a rebase replays, lines from the original commit count, when that commit existed before the command. The `post-rewrite` hook reports each replay. Line endings are not compared: a CRLF working-tree line matches the same LF line in the index, as under `core.autocrlf`. Binary content passes only as an exact copy.
 
 The rule does not apply to files under the skipped directories (`node_modules`, `packages`, `bin` and the others listed under [File types](#file-types)). Those files get no sentinel, so there is no reviewed copy to judge them by. The pre-commit hook skips them as the mod's own checks do. A merge that brings files under a `packages/` directory therefore commits. The sentinel scan still covers these files.
 
@@ -198,6 +200,8 @@ Byte-level work (UTF-16 files, reading staged blobs) needs that shell. Without i
 - The command-level commit scan sees the index as it stands before the command runs. Files staged later in the same command, or by `git commit -a` / `git commit <paths>`, are caught by the pre-commit hook instead.
 - The pre-commit hook reads text blobs only: a UTF-16 or UTF-32 file staged in the same command as the commit is not seen by it. The command-level scan covers those for a commit run on its own.
 - Merge, rebase and cherry-pick commits do not run `pre-commit`. When one of these runs inside a command the mod watches, the ref check above still covers it. When it runs as a command that is left alone, it is not gated. For example, `git fetch` from a clone outside Claude's view, followed by `git cherry-pick`, lands unreviewed content.
+- A rebase that stops on a conflict reports no replays until it ends. Commits it replayed before the stop are judged without the original commits' lines, and can be rolled back.
+- A conflicted file that a Bash command shortens but leaves with its markers gets no sentinel. The file gets one when its markers are removed.
 - With the `git-env` fallback, auto mode asks for each rewritten command to be sent again, and may then judge the replayed setup lines as a hook bypass. The mod recognizes its own setup lines in a replay and runs it unchanged, still checking the rest of the command.
 - A file a person stages while an agent command runs is left staged, but a commit the same command makes judges it against the working tree as it stood when the command started.
 - An index entry that a process without the hook environment stages, or that a command writes into the index file directly, is not recorded as the command's and is not unstaged.
