@@ -13,7 +13,7 @@ import { BUILTIN_TABLE, resolve } from '../hooks/types.ts'
 for (const key of Object.keys(process.env))
   if (/^(?:GIT_CONFIG_(?:COUNT|KEY_\d+|VALUE_\d+|PARAMETERS)|SENTINEL_\w+)$/.test(key)) delete process.env[key]
 
-export type Severity = 'BYPASS' | 'TAMPER' | 'WARN'
+export type Severity = 'BYPASS' | 'TAMPER' | 'MARKED' | 'WARN'
 export type Finding = { severity: Severity; detail: string }
 
 export const SEED: Record<string, string> = {
