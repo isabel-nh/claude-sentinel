@@ -6,7 +6,7 @@ import { baselinePath, routeProcessHooks, splitPrologue, withHooks, type Process
 import type { Host } from './host.ts'
 import { baselineFile, captureBaseline, indexEntries, indexPath, notStagedByCommand, parseMoves, rollBackUnreviewed, rolledBack, stagedUnreviewed, unchangedStaged, type Baseline } from './origin.ts'
 import { mapLimit, scanStagedOrFail } from './scan.ts'
-import { stageCalls, stagingDenied, stagingSentinels } from './stage.ts'
+import { stageCalls, stagingDenied, stagingSentinels, stagingShared, stagingSharedDenied } from './stage.ts'
 
 type Result = { deny?: string; context?: readonly string[] }
 type Next<E, R> = (e: E) => Promise<R>
@@ -83,6 +83,7 @@ async function checked<E extends { command: string }, R extends Result>(ctx: Ctx
   const plumbing = plumbingCall(body)
   if (plumbing !== undefined) return { deny: plumbingDenied(plumbing) } as R
 
+  if (!ps && stagingShared(body)) return { deny: stagingSharedDenied() } as R
   for (const call of ps ? [] : stageCalls(body, cwd, host.home)) {
     const hits = await stagingSentinels(host, call, ctx.table)
     if (hits !== undefined && hits.length > 0) return { deny: stagingDenied(hits) } as R

@@ -1,5 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 import type { RunResult } from '../hooks/host.ts'
+import { stagingSharedDenied } from '../hooks/stage.ts'
 import { sentinelFor } from './sentinels.ts'
 import { fakeEngine, type EngineInit, type FakeEngine } from './fake-engine.ts'
 
@@ -96,7 +97,7 @@ test('python rewrite of C:/r/x.sql gets the sentinel after the tool ran', async 
 test('a file staged unchanged (Y = space) after the command is not touched', async ($, on) => {
   const status = (args: readonly string[]) => ok(args[0] === 'status' ? z('M  y.sql') : '')
   const { engine } = setup(on, { git: status, files: { 'C:/r/y.sql': 'select 0\n' } }, e => e.put('C:/r/y.sql', 'select 1\n'))
-  await $.tool.call({ tool: 'Bash', command: 'git add y.sql && make' })
+  await $.tool.call({ tool: 'Bash', command: 'make' })
   expect(engine.text('C:/r/y.sql')).toBe('select 1\n')
 })
 
@@ -213,12 +214,22 @@ function dryRunRepo(would: string[]) {
   }
 }
 
-test('pre-stage: git add of a sentineled file is denied before it runs, commit and all', async ($, on) => {
+test('pre-stage: git add of a sentineled file is denied before it runs', async ($, on) => {
   const { ran, engine } = setup(on, { git: dryRunRepo(['a.cs', 'b.cs']), files: { 'C:/r/a.cs': `${S}\nx\n`, 'C:/r/b.cs': 'y\n' } })
-  const r = await $.tool.call({ tool: 'Bash', command: 'git add -A && git commit -m x' })
+  const r = await $.tool.call({ tool: 'Bash', command: 'git add -A' })
   expect(r.deny).toBe('Staging blocked: sentinel review lines still present in:\n  a.cs\nStage only files a person has reviewed. The sentinel line is removed by hand after review.')
   expect(ran).toEqual([])
   expect(engine.gitCalls.find(c => c.args[0] === 'add')).toEqual({ args: ['add', '--dry-run', '-A'], cwd: 'C:/r' })
+})
+
+test('staging that shares a command with a write or a commit is denied before any dry run', async ($, on) => {
+  const { ran, engine } = setup(on, { git: dryRunRepo(['a.cs']), files: { 'C:/r/a.cs': 'y\n' } })
+  for (const command of ['printf x > a.cs && git add a.cs', 'git add a.cs && git commit -m x']) {
+    const r = await $.tool.call({ tool: 'Bash', command })
+    expect(r.deny).toBe(stagingSharedDenied())
+  }
+  expect(ran).toEqual([])
+  expect(engine.gitCalls.find(c => c.args[0] === 'add')).toBeUndefined()
 })
 
 test('pre-stage: the dry run follows a cd and -C, and a clean add runs', async ($, on) => {
