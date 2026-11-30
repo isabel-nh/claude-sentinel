@@ -1,6 +1,7 @@
 import { normalizeDrive } from './command.ts'
 import { hashAll, parseStatusZ } from './detect.ts'
 import type { Host } from './host.ts'
+import { ignoredSkips } from './ignored.ts'
 import { isPruned } from './rules.ts'
 import { encodeText } from './encoding.ts'
 import { carriesSentinel, mapLimit, resolveLoose } from './scan.ts'
@@ -204,7 +205,9 @@ async function failing(host: Host, repo: string, changes: readonly Change[], bas
   const lent = (await Promise.all(deleted.map(p => reviewedBlobs(host, repo, baselines, p)))).flat()
   // Content staged before the command, staged or committed as it was, is not the command's doing.
   const prestaged = (c: Change) => baselines.some(b => b.staged.get(c.path) === c.new) || exempt?.has(c.path) === true
-  const typed = changes.filter(c => c.new !== undefined && !prestaged(c) && !isPruned(c.path) && resolveLoose(table, c.path) !== undefined)
+  const covered = changes.filter(c => c.new !== undefined && !prestaged(c) && !isPruned(c.path) && resolveLoose(table, c.path) !== undefined)
+  const skipped = await ignoredSkips(host, repo, baselines.map(b => b.head), covered.filter(c => c.old === undefined).map(c => c.path))
+  const typed = covered.filter(c => !skipped.has(c.path))
   const hits = await mapLimit(typed, CONCURRENCY, async c => {
     const reviewed = [...(await reviewedBlobs(host, repo, baselines, c.path)), ...lent]
     return (await unreviewed(host, repo, c, reviewed, await known(c.path), cache)) === true

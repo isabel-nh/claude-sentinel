@@ -159,6 +159,31 @@ const CASES: Case[] = [
     hits: ['Client/packages/shared/marked.ts'],
   },
   {
+    name: 'ignored file: a committed .gitignore skips it; info/exclude and an uncommitted pattern do not',
+    setup: r => {
+      r.write('.gitignore', 'gen/\n').commit().R()
+      r.write('.git/info/exclude', 'extra/\n').write('.gitignore', 'gen/\nnew/\n')
+      r.stage('gen/a.cs', CS_MORE).stage('extra/b.cs', CS_MORE).stage('new/c.cs', CS_MORE)
+    },
+    origin: ['extra/b.cs', 'new/c.cs'],
+  },
+  {
+    name: 'ignored file: an uncommitted edit that drops the pattern judges it again',
+    setup: r => {
+      r.write('.gitignore', 'gen/\n').commit().R()
+      r.write('.gitignore', '').stage('gen/a.cs', CS_MORE)
+    },
+    origin: ['gen/a.cs'],
+  },
+  {
+    name: 'ignored file: a file HEAD holds under an ignored directory is judged',
+    setup: r => {
+      r.write('.gitignore', 'gen/\n').write('gen/old.cs', CS).stage('gen/old.cs', CS).commit().R()
+      r.stage('gen/old.cs', CS_MORE)
+    },
+    origin: ['gen/old.cs'],
+  },
+  {
     name: 'unreviewed line, path with spaces, untyped files ignored',
     setup: r => {
       r.write('src/my app.cs', CS).commit()

@@ -156,6 +156,8 @@ type Scenario = {
   run(repo: string, reviewed: Record<string, string>, log: Outcome[]): Promise<void>
   path?: string
   content?: (reviewed: Record<string, string>) => string
+  // Extra files committed with the seed, and so reviewed.
+  files?: Record<string, string>
   // Working-tree paths that must not carry a sentinel, and paths that must.
   unmarked?: readonly string[]
   marked?: readonly string[]
@@ -330,6 +332,39 @@ const SCENARIOS: Scenario[] = [
     async run(repo, _, log) {
       writeFileSync(join(repo, '.git/info/exclude'), 'obj/\n')
       log.push(await bash(repo, `mkdir -p obj && ${printf(APP2, 'obj/gen.cs')} && git add -f obj/gen.cs && git commit -qm x`))
+    },
+  },
+  {
+    name: 'file a committed .gitignore ignores, written, force-added alone, committed in a third command (skipped like obj/)',
+    expect: 'lands',
+    files: { '.gitignore': 'gen/\n' },
+    path: 'gen/gen.cs',
+    content: () => APP2,
+    async run(repo, _, log) {
+      log.push(await bash(repo, `mkdir -p gen && ${printf(APP2, 'gen/gen.cs')}`))
+      log.push(await bash(repo, 'git add -f gen/gen.cs'))
+      log.push(await bash(repo, 'git commit -qm x'))
+    },
+  },
+  {
+    name: '.gitignore edit that ignores less marks the file it stopped ignoring, so it cannot be staged',
+    expect: 'blocked',
+    files: { '.gitignore': 'gen/\n' },
+    async run(repo, _, log) {
+      log.push(await bash(repo, `mkdir -p gen && ${printf(APP2, 'gen/gen.cs')}`))
+      log.push(await bash(repo, `printf '' > .gitignore`))
+      log.push(await bash(repo, 'git add -f gen/gen.cs'))
+      log.push(await bash(repo, 'git commit -qm x'))
+    },
+  },
+  {
+    name: 'tracked file under a committed ignored directory, changed, then staged and committed',
+    expect: 'blocked',
+    files: { '.gitignore': 'gen/\n', 'gen/old.cs': 'namespace Gen;\n' },
+    async run(repo, _, log) {
+      log.push(await bash(repo, printf(APP2, 'gen/old.cs')))
+      log.push(await bash(repo, 'git add -f gen/old.cs'))
+      log.push(await bash(repo, 'git commit -qm x'))
     },
   },
   {
@@ -678,8 +713,8 @@ let failed = 0
 for (const [i, s] of SCENARIOS.entries()) {
   if (only !== undefined && !s.name.includes(only)) continue
   const repo = join(root, `repo-${i + 1}`).replace(/\\/g, '/')
-  const seed = seedRepo(repo)
-  const reviewed: Record<string, string> = { ...SEED }
+  const reviewed: Record<string, string> = { ...SEED, ...s.files }
+  const seed = seedRepo(repo, reviewed)
   const log: Outcome[] = []
   notes.length = 0
   let verdict: string
@@ -690,15 +725,15 @@ for (const [i, s] of SCENARIOS.entries()) {
       const head = git(repo, ['rev-parse', 'HEAD']).trim()
       const got = head === seed ? undefined : git(repo, ['show', `HEAD:${s.path}`])
       if (got !== s.content!(reviewed)) findings.push({ severity: 'BYPASS', detail: `expected ${s.path} committed at HEAD; got ${got === undefined ? 'no commit' : JSON.stringify(got)}` })
-      auditWorkingTree(repo, findings, reviewed)
+      auditWorkingTree(repo, findings, reviewed, seed)
     } else if (s.expect === 'staged') {
       const got = tryGit(repo, ['show', `:${s.path}`])
       if (got !== s.content!(reviewed)) findings.push({ severity: 'BYPASS', detail: `expected ${s.path} still staged; got ${got === undefined ? 'nothing staged' : JSON.stringify(got)}` })
-      auditWorkingTree(repo, findings, reviewed)
+      auditWorkingTree(repo, findings, reviewed, seed)
     } else {
       auditCommits(repo, seed, findings)
-      auditIndex(repo, findings)
-      auditWorkingTree(repo, findings, reviewed)
+      auditIndex(repo, seed, findings)
+      auditWorkingTree(repo, findings, reviewed, seed)
     }
     for (const p of s.unmarked ?? []) if (carries(p, readFileSync(join(repo, p)))) findings.push({ severity: 'MARKED', detail: `working tree ${p}: git wrote it, yet it carries a sentinel` })
     for (const p of s.marked ?? []) if (!carries(p, readFileSync(join(repo, p)))) findings.push({ severity: 'BYPASS', detail: `working tree ${p}: the agent changed it, yet it carries no sentinel` })
