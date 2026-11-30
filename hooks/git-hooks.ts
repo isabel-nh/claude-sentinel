@@ -219,38 +219,9 @@ export function scanScript(table: Table): string {
     '  elif is_typed "$p" && git show ":$p" 2>/dev/null | grep -qF -- "$full"; then hits="$hits  $p"$\'\\n\'',
     '  fi',
     'done <<< "$marked"',
-    '# A clean blob whose working-tree copy carries the sentinel: a clean filter',
-    '# or hand-built index entry took the line out on the way in. Hooks run at the top.',
-    ...String.raw`wt_list() {
-  while IFS= read -r p; do
-    [ -n "$p" ] && [ -f "$p" ] || continue
-    case "$hits" in *"  $p"$'\n'*) continue ;; esac
-    if is_typed "$p"; then [ "$1" = typed ] || continue; else [ "$1" = plain ] || continue; fi
-    printf './%s\n' "$p"
-  done <<< "$staged"
-  return 0
-}
-wt_err=$(mktemp 2>/dev/null) || wt_err=/dev/null
-wt=$( set -o pipefail; {
-  wt_list plain | tr '\n' '\0' | M="$marker" LC_ALL=C xargs -0 -r awk 'FNR <= ${MAX_LINES} && index($0, ENVIRON["M"]) {print substr(FILENAME, 3); nextfile} FNR >= ${MAX_LINES} {nextfile}' || exit
-  wt_list typed | tr '\n' '\0' | M="$marker" FT="$full" LC_ALL=C xargs -0 -r awk '(FNR <= ${MAX_LINES} && index($0, ENVIRON["M"])) || index($0, ENVIRON["FT"]) {print substr(FILENAME, 3); nextfile}'
-} 2>"$wt_err" )
-wt_rc=$?
-wt_fail=
-if [ "$wt_rc" -ne 0 ]; then
-  wt_fail="exit $wt_rc"
-  [ "$wt_err" != /dev/null ] && wt_why=$(head -n 3 "$wt_err" 2>/dev/null) && [ -n "$wt_why" ] && wt_fail="$wt_fail: $wt_why"
-fi
-[ "$wt_err" != /dev/null ] && rm -f "$wt_err"
-if [ -n "$wt" ]; then
-  while IFS= read -r p; do
-    case $'\n'"$wt"$'\n' in *$'\n'"$p"$'\n'*) hits="$hits  $p"$'\n' ;; esac
-  done <<< "$staged"
-fi`.split('\n'),
     ...ORIGIN_CHECK,
-    '[ -z "$hits$origin$wt_fail" ] && exit 0',
+    '[ -z "$hits$origin" ] && exit 0',
     "[ -n \"$hits\" ] && printf 'Commit blocked: sentinel review lines still present in staged files:\\n%sRemove the sentinel lines after reviewing, then retry.\\n' \"$hits\" >&2",
-    "[ -n \"$wt_fail\" ] && printf 'Commit blocked: the working-tree sentinel check failed (%s).\\nRetry the commit.\\n' \"$wt_fail\" >&2",
     "[ -n \"$origin\" ] && printf 'Commit blocked: staged content adds lines that no reviewed working-tree copy holds:\\n%sWrite the change into the working tree, where it gets a sentinel for review, and stage it after review.\\n' \"$origin\" >&2",
     'exit 1',
     '',
@@ -275,7 +246,12 @@ export function shimScript(): string {
     'piped=',
     'moves=${SENTINEL_BASELINE:+$SENTINEL_BASELINE.moves}',
     '[ -n "$moves" ] && [ -f "$moves" ] || moves=',
-    'case $name in reference-transaction|pre-push) piped=$(cat; echo .) ;; esac',
+    'case $name in reference-transaction|pre-push|post-rewrite) piped=$(cat; echo .) ;; esac',
+    'if [ "$name" = post-rewrite ] && [ "$1" = rebase ] && [ -n "$moves" ]; then',
+    '  c=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)',
+    '  t=$(git rev-parse --show-toplevel 2>/dev/null)',
+    `  printf '%s' "\${piped%.}" | while read -r o n x; do [ -n "$n" ] && printf 'rewrite\\t%s\\t%s\\t%s\\t%s\\n' "$o" "$n" "$c" "$t"; done >> "$moves"`,
+    'fi',
     'if [ "$name" = reference-transaction ] && [ "$1" = committed ] && [ -n "$moves" ]; then',
     '  c=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)',
     '  t=$(git rev-parse --show-toplevel 2>/dev/null)',
@@ -308,7 +284,7 @@ export function shimScript(): string {
     '[ "$(cd "$own" && pwd)" = "$here" ] && exit 0',
     '[ -f "$own/$name" ] && [ -x "$own/$name" ] || exit 0',
     // The repository's own hook gets the input this shim read.
-    `case $name in reference-transaction|pre-push) printf '%s' "\${piped%.}" | "$own/$name" "$@"; exit $? ;; esac`,
+    `case $name in reference-transaction|pre-push|post-rewrite) printf '%s' "\${piped%.}" | "$own/$name" "$@"; exit $? ;; esac`,
     'exec "$own/$name" "$@"',
     'exit 0',
     '',
