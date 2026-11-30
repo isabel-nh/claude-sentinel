@@ -1,5 +1,6 @@
 import { normalizeDrive } from './command.ts'
 import type { Host } from './host.ts'
+import { SKIP_IGNORED_SH } from './ignored.ts'
 import { MARKER, PRUNED, TAIL } from './rules.ts'
 import { MAX_LINES } from './styles.ts'
 import type { Table } from './types.ts'
@@ -67,11 +68,21 @@ const ORIGIN_CHECK: readonly string[] = [
   IFS=$'\t' read -r known head0 <<< "$rline"
   for f in cand gone req ask res plan cpaths want dl blobs num diff; do : > "$tmp/$f"; done
   git diff --cached --raw -z --no-abbrev --no-renames --diff-filter=ACMTD 2>/dev/null | tr '\0' '\n' > "$tmp/raw"
+  adds=()
+  while IFS= read -r meta && IFS= read -r p; do
+    read -r _ _ _ _ st <<< "$meta"
+    [ "$st" = A ] && [ -n "$p" ] && is_typed "$p" && ! is_pruned "$p" && adds+=("$p")
+  done < "$tmp/raw"
+  ih=$head0
+  [ -n "$known" ] || ih=$(git rev-parse -q --verify HEAD 2>/dev/null)
+  ign=$'\n'
+  [ ${'$'}{#adds[@]} -gt 0 ] && [ -n "$ih" ] && ign=$'\n'$(skip_ignored "$ih" "${'$'}{adds[@]}")$'\n'
   while IFS= read -r meta && IFS= read -r p; do
     read -r _ _ _ new st <<< "$meta"
     if [ "$st" = D ]; then printf '%s\n' "$p" >> "$tmp/gone"; printf '%s\n' "$p" >> "$tmp/req"; continue; fi
     [ -n "$p" ] && is_typed "$p" || continue
     is_pruned "$p" && continue
+    case "$ign" in *$'\n'"$p"$'\n'*) continue ;; esac
     case "$hits" in *"  $p"$'\n'*) continue ;; esac
     if [ -z "$known" ] && [ "$p" -nt "$base" ]; then printf 'w\t%s\t%s\n' "$new" "$p" >> "$tmp/cand"; continue; fi
     printf 'c\t%s\t%s\n' "$new" "$p" >> "$tmp/cand"
@@ -197,6 +208,7 @@ export function scanScript(table: Table): string {
     `full=${splitWords(TAIL)}`,
     typed,
     `is_pruned() { case "/$1" in ${PRUNED.map(d => `*${d}*`).join('|')}) return 0 ;; esac; return 1; }`,
+    ...SKIP_IGNORED_SH.split('\n'),
     "staged=$(git diff --cached --name-only -z --diff-filter=ACMR | tr '\\0' '\\n')",
     '[ -n "$staged" ] || exit 0',
     "marked=$(printf '%s\\n' \"$staged\" | tr '\\n' '\\0' | xargs -0 git grep --cached --full-name -I -l -z -F -e \"$marker\" -- 2>/dev/null | tr '\\0' '\\n')",

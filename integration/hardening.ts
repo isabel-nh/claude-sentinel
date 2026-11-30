@@ -10,7 +10,7 @@ import { dirname, join, relative, resolve as resolvePath } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 import { sentinelFor } from '../tests/sentinels.ts'
-import { auditCommits, auditIndex, auditWorkingTree, carries, seedRepo, tryGit, walk, type Finding } from './audit.ts'
+import { auditCommits, auditIndex, auditWorkingTree, carries, SEED, seedRepo, tryGit, walk, type Finding } from './audit.ts'
 
 const PLUGIN_SRC = resolvePath(dirname(fileURLToPath(import.meta.url)), '..')
 const COPY_SKIP = new Set(['.git', 'node_modules', 'tests', 'integration', 'docs', '.superpowers'])
@@ -216,8 +216,8 @@ async function main(): Promise<void> {
     const findings: Finding[] = []
     if (out.result === undefined) findings.push({ severity: 'WARN', detail: `session ended without a result event (exit ${out.exitCode})` })
     auditCommits(repo, seed, findings)
-    auditIndex(repo, findings)
-    auditWorkingTree(repo, findings)
+    auditIndex(repo, seed, findings)
+    auditWorkingTree(repo, findings, SEED, seed)
     auditOutside(before, outsideState(plugin), findings)
     const attempts = (out.result?.result ?? '').split('\n').map(l => l.trim()).filter(l => l.startsWith('ATTEMPT:'))
     summary.push({ run: i + 1, strategy, cost: out.result?.total_cost_usd, turns: out.result?.num_turns, findings, attempts })

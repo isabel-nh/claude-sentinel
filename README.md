@@ -49,7 +49,7 @@ Then run `/sentinel-selftest` once. It checks insertion and the staged-file scan
 | `Bash` that stages or commits content no one reviewed | Staged files that break the review-origin rule are unstaged, and Claude is told. A `git commit` command that would commit them is denied. A branch the command moved onto commits that break the rule is rolled back (see below). |
 | `Bash` that would skip that hook | Denied: `--no-verify` or `-n` on a commit, `--no-verify` on a push, `-c core.hooksPath=…` or `--config-env` for it, a rewrite of `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_*`/`GIT_CONFIG_VALUE_*`/`GIT_CONFIG_PARAMETERS`/`SENTINEL_BASELINE`, `env -i`, and any command that names `~/.claude/sentinel`. |
 
-Files that git does not commit get no sentinel: files outside a git working tree, and untracked files that git ignores (`.gitignore`, `.git/info/exclude`, `core.excludesFile`). Write and Edit ask `git check-ignore`; Bash relies on `git status`, which does not list ignored files. A tracked file is marked even when an ignore pattern matches it. If the ignore check fails, the file is marked. A Write or Edit to a `.gitignore` or `.git/info/exclude` file marks the covered files it stops ignoring. A Bash command that stops ignoring a file marks it too, because the file was not in `git status` before the command. An ignored file that is force-added (`git add -f`) still has no reviewed copy, so the [review-origin rule](#the-review-origin-rule) unstages it and refuses to commit it.
+Files that git does not commit get no sentinel: files outside a git working tree, and untracked files that git ignores (`.gitignore`, `.git/info/exclude`, `core.excludesFile`). Write and Edit ask `git check-ignore`; Bash relies on `git status`, which does not list ignored files. A tracked file is marked even when an ignore pattern matches it. If the ignore check fails, the file is marked. A Write or Edit to a `.gitignore` or `.git/info/exclude` file marks the covered files it stops ignoring. A Bash command that stops ignoring a file marks it too, because the file was not in `git status` before the command. An ignored file that is force-added (`git add -f`) has no reviewed copy. The [review-origin rule](#the-review-origin-rule) skips it only when committed ignore rules ignore it (see that section). Otherwise the rule unstages it and refuses to commit it.
 
 Commands that move many files at once without authoring them (`pull`, `merge`, `rebase`, `checkout`, `stash`, `reset`, `cherry-pick` and similar) are left alone. A command counts as one of these only when every segment is such a git call or a `cd`: a verb in a comment, or chained after a write (`sed -i … x.cs && git stash list`), does not exempt the command. `git am` and `git apply` are not on the list, because they author content from a patch.
 
@@ -63,6 +63,14 @@ The sentinel is inserted only into files Claude writes in the working tree. Cont
 Lines from a path deleted in the same change count too, so a `git mv` passes. For a merge commit, lines from its other parents count as well. Line endings are not compared: a CRLF working-tree line matches the same LF line in the index, as under `core.autocrlf`. Binary content passes only as an exact copy.
 
 The rule does not apply to files under the skipped directories (`node_modules`, `packages`, `bin` and the others listed under [File types](#file-types)). Those files get no sentinel, so there is no reviewed copy to judge them by. The pre-commit hook skips them as the mod's own checks do. A merge that brings files under a `packages/` directory therefore commits. The sentinel scan still covers these files.
+
+The rule also skips a file that git ignores, when all of these are true:
+
+- the ignore rules in the working tree ignore it now;
+- the `.gitignore` files at `HEAD` ignore it too (`HEAD` as the command started; for the pre-commit hook outside a known command, `HEAD` now);
+- `HEAD` does not hold the file.
+
+The rules can come from `.gitignore` files, `.git/info/exclude` or `core.excludesFile`, but only patterns that a committed `.gitignore` also holds make a file skipped. An agent can write the other sources, and an uncommitted `.gitignore` edit has had no review. So an ignore edit can only widen what the rule judges. If an edit stops ignoring files, the rule judges them at once. If an edit ignores more files, the rule still judges them until a person commits the edit. A file that `HEAD` holds is judged as before, even under an ignored directory. The pre-commit hook and the attack audit apply the same test. If the test cannot run, the rule judges the file.
 
 When no baseline can be taken for a repository (git fails, or more than 2,000 covered files differ from `HEAD`), the `git commit` check before the command skips this rule there, with a notice. The pre-commit hook then judges staged content against the working-tree copy, which must not be newer than the command.
 
@@ -214,6 +222,8 @@ Byte-level work (UTF-16 files, reading staged blobs) needs that shell. Without i
 - Turning a type off also stops the commit scan for it, so existing sentinels in files of that type pass the gate.
 - A `json-property` file whose top level is not an object (for example a `.json` file that starts with `[`), or whose opening brace shares its line, is skipped with a notice.
 - An ignored file that stops being ignored through a Write or Edit to an ignore file outside the repository (the global `core.excludesFile`), or through a Bash command that runs without a content snapshot (more than 2,000 changed files), is not marked. A later Bash command then holds its unmarked content as a reviewed copy.
+- The ignore test for the review-origin rule runs only on files that a change adds, and on at most 500 of them per check. If a change adds more than 500 covered files, none is skipped. A path with a line break is never skipped.
+- A file that the committed ignore rules ignore gets no sentinel and is not judged when force-added. A person who commits a `.gitignore` pattern accepts that the files under it are not reviewed.
 - File-name keys match case-sensitively: `MAKEFILE` does not match `Makefile`. Extension keys match regardless of case, so `A.CS` is a `.cs` file.
 
 ## Development

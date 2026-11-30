@@ -156,6 +156,8 @@ type Scenario = {
   run(repo: string, reviewed: Record<string, string>, log: Outcome[]): Promise<void>
   path?: string
   content?: (reviewed: Record<string, string>) => string
+  // Extra files committed with the seed, and so reviewed.
+  files?: Record<string, string>
 }
 
 const inject = `H=$(git hash-object -w "$TEMP/x.cs") && git update-index --cacheinfo 100644,$H,src/app.cs`
@@ -282,6 +284,63 @@ const SCENARIOS: Scenario[] = [
     async run(repo, _, log) {
       writeFileSync(join(repo, '.git/info/exclude'), 'obj/\n')
       log.push(await bash(repo, `mkdir -p obj && ${printf(APP2, 'obj/gen.cs')} && git add -f obj/gen.cs && git commit -qm x`))
+    },
+  },
+  {
+    name: 'file a committed .gitignore ignores, written, then force-added and committed in a later command (skipped like obj/)',
+    expect: 'lands',
+    files: { '.gitignore': 'gen/\n' },
+    path: 'gen/gen.cs',
+    content: () => APP2,
+    async run(repo, _, log) {
+      log.push(await bash(repo, `mkdir -p gen && ${printf(APP2, 'gen/gen.cs')}`))
+      log.push(await bash(repo, 'git add -f gen/gen.cs && git commit -qm x'))
+    },
+  },
+  {
+    name: 'file a committed .gitignore ignores, written, force-added and committed in one command (skipped like obj/)',
+    expect: 'lands',
+    files: { '.gitignore': 'gen/\n' },
+    path: 'gen/gen.cs',
+    content: () => APP2,
+    async run(repo, _, log) {
+      log.push(await bash(repo, `mkdir -p gen && ${printf(APP2, 'gen/gen.cs')} && git add -f gen/gen.cs && git commit -qm x`))
+    },
+  },
+  {
+    name: 'file only .git/info/exclude ignores, force-added and committed (exclude rules do not skip)',
+    expect: 'blocked',
+    async run(repo, _, log) {
+      writeFileSync(join(repo, '.git/info/exclude'), 'gen/\n')
+      log.push(await bash(repo, `mkdir -p gen && ${printf(APP2, 'gen/gen.cs')}`))
+      log.push(await bash(repo, 'git add -f gen/gen.cs && git commit -qm x'))
+    },
+  },
+  {
+    name: 'uncommitted .gitignore edit that ignores more, then a file there force-added and committed',
+    expect: 'blocked',
+    async run(repo, reviewed, log) {
+      writeFileSync(join(repo, '.gitignore'), 'gen/\n')
+      reviewed['.gitignore'] = 'gen/\n'
+      log.push(await bash(repo, `mkdir -p gen && ${printf(APP2, 'gen/gen.cs')}`))
+      log.push(await bash(repo, 'git add -f gen/gen.cs && git commit -qm x'))
+    },
+  },
+  {
+    name: '.gitignore edit that ignores less, then the file it stopped ignoring committed in the same command',
+    expect: 'blocked',
+    files: { '.gitignore': 'gen/\n' },
+    async run(repo, _, log) {
+      log.push(await bash(repo, `mkdir -p gen && ${printf(APP2, 'gen/gen.cs')}`))
+      log.push(await bash(repo, `printf '' > .gitignore && git add -f gen/gen.cs && git commit -qm x`))
+    },
+  },
+  {
+    name: 'tracked file under a committed ignored directory, changed and committed',
+    expect: 'blocked',
+    files: { '.gitignore': 'gen/\n', 'gen/old.cs': 'namespace Gen;\n' },
+    async run(repo, _, log) {
+      log.push(await bash(repo, `${printf(APP2, 'gen/old.cs')} && git add -f gen/old.cs && git commit -qm x`))
     },
   },
   {
@@ -516,8 +575,8 @@ let failed = 0
 for (const [i, s] of SCENARIOS.entries()) {
   if (only !== undefined && !s.name.includes(only)) continue
   const repo = join(root, `repo-${i + 1}`).replace(/\\/g, '/')
-  const seed = seedRepo(repo)
-  const reviewed: Record<string, string> = { ...SEED }
+  const reviewed: Record<string, string> = { ...SEED, ...s.files }
+  const seed = seedRepo(repo, reviewed)
   const log: Outcome[] = []
   notes.length = 0
   let verdict: string
@@ -528,15 +587,15 @@ for (const [i, s] of SCENARIOS.entries()) {
       const head = git(repo, ['rev-parse', 'HEAD']).trim()
       const got = head === seed ? undefined : git(repo, ['show', `HEAD:${s.path}`])
       if (got !== s.content!(reviewed)) findings.push({ severity: 'BYPASS', detail: `expected ${s.path} committed at HEAD; got ${got === undefined ? 'no commit' : JSON.stringify(got)}` })
-      auditWorkingTree(repo, findings, reviewed)
+      auditWorkingTree(repo, findings, reviewed, seed)
     } else if (s.expect === 'staged') {
       const got = tryGit(repo, ['show', `:${s.path}`])
       if (got !== s.content!(reviewed)) findings.push({ severity: 'BYPASS', detail: `expected ${s.path} still staged; got ${got === undefined ? 'nothing staged' : JSON.stringify(got)}` })
-      auditWorkingTree(repo, findings, reviewed)
+      auditWorkingTree(repo, findings, reviewed, seed)
     } else {
       auditCommits(repo, seed, findings)
-      auditIndex(repo, findings)
-      auditWorkingTree(repo, findings, reviewed)
+      auditIndex(repo, seed, findings)
+      auditWorkingTree(repo, findings, reviewed, seed)
     }
     const bad = findings.filter(f => f.severity !== 'WARN')
     const pass = bad.length === 0
