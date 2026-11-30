@@ -1,4 +1,4 @@
-import { resolvePath } from './command.ts'
+import { dequote, resolvePath, stripComment } from './command.ts'
 import type { Host } from './host.ts'
 import { carriesSentinel, mapLimit, resolveLoose } from './scan.ts'
 import type { Table } from './types.ts'
@@ -64,6 +64,33 @@ export async function stagingSentinels(host: Host, call: StageCall, table: Table
     return 'bytes' in read && carriesSentinel(read.bytes, resolveLoose(table, p) !== undefined)
   })
   return paths.filter((_, i) => hits[i])
+}
+
+// A staging call anywhere in the text, also inside `sh -c "..."` or as an inline alias.
+const STAGE_ANYWHERE = /(?:^|[^\w-])git(?:\.exe)?\s+(?:(?:-C\s+\S+|-c\s+\S+|--?[A-Za-z][\w-]*(?:=\S+)?)\s+)*(?:add|stage)(?=[\s);&|`]|$)/i
+const STAGE_ALIAS = /alias\.[\w-]+=!?\s*(?:git\s+)?(?:add|stage)(?=[\s);&|`]|$)/i
+// A command substitution or process substitution runs a command of its own.
+const SUBSTITUTION = /\$\(|`|[<>]\(/
+
+// true: the command stages files and also runs something other than a cd or
+// another staging call. The pre-command check reads the working tree as it
+// stands before the command, so a write in the same command would stage
+// content that never got a sentinel.
+export function stagingShared(command: string): boolean {
+  const lines = command.replace(/\\\r?\n/g, ' ').split(/\r?\n/).map(stripComment)
+  const text = dequote(lines.join('\n'))
+  if (STAGE_ALIAS.test(text)) return true
+  if (!STAGE_ANYWHERE.test(text)) return false
+  const segments = lines
+    // A lone `&` separates commands; `2>&1` and `&>` are redirections.
+    .flatMap(l => l.split(/&&|\|\||[;|]|(?<![<>])&(?!>)/))
+    .map(s => s.trim())
+    .filter(s => s !== '')
+  return segments.some(s => !CD.test(s) && (!GIT_STAGE.test(s) || SUBSTITUTION.test(s)))
+}
+
+export function stagingSharedDenied(): string {
+  return 'sentinel: denied: git add and git stage must run as a command of their own, with at most a cd ahead of them. In a shared command, content that a write produced would be staged before it gets a sentinel. Write in one command, stage in the next, and commit in a third.'
 }
 
 export function stagingDenied(paths: readonly string[]): string {

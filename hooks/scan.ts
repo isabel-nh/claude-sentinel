@@ -63,24 +63,11 @@ async function grepChunks(host: Host, repo: string, paths: readonly string[], pa
   return new Set(results.flatMap(r => nulList(r.stdout)))
 }
 
-// Staged paths whose blob is clean while the working-tree copy carries a
-// sentinel: content a clean filter (or a hand-built index entry) took the
-// line out of on its way into the index. Skipped when the top is unknown.
-async function strippedOnStage(host: Host, repo: string, clean: readonly string[], typed: ReadonlySet<string>): Promise<Set<string>> {
-  if (clean.length === 0) return new Set()
-  const top = await host.git(['rev-parse', '--show-toplevel'], repo)
-  const root = top.exitCode === 0 ? top.stdout.trim().replace(/\\/g, '/').replace(/\/$/, '') : ''
-  if (!/^([A-Za-z]:)?\//.test(root)) return new Set()
-  const hits = await mapLimit(clean, CONCURRENCY, async p => {
-    const read = await host.readFile(`${root}/${p}`)
-    return 'bytes' in read && carriesSentinel(read.bytes, typed.has(p))
-  })
-  return new Set(clean.filter((_, i) => hits[i]))
-}
-
-// Staged paths that carry a sentinel (carriesSentinel), all relative to the
-// repository top (repo may be a subdirectory). Fail-open: any git failure
-// yields an empty list rather than a blocked commit.
+// Staged paths whose staged blob carries a sentinel (carriesSentinel), all
+// relative to the repository top (repo may be a subdirectory). The working-tree
+// copy is not read: a clean blob is a reviewed copy a person staged, even when
+// the agent wrote a new sentinel into the file since. Fail-open: any git
+// failure yields an empty list rather than a blocked commit.
 export async function scanStaged(host: Host, repo: string, table: Table): Promise<string[]> {
   return (await scanStagedOrFail(host, repo, table)) ?? []
 }
@@ -113,8 +100,7 @@ export async function scanStagedOrFail(host: Host, repo: string, table: Table): 
       return blob === undefined ? undefined : carriesSentinel(blob, true)
     })
     if (hits.includes(undefined)) return undefined
-    const stripped = await strippedOnStage(host, repo, staged.filter((_, i) => !hits[i]), typed)
-    return staged.filter((p, i) => hits[i] || stripped.has(p))
+    return staged.filter((_, i) => hits[i])
   } catch {
     return undefined
   }

@@ -29,7 +29,7 @@ const SEPARATORS = /&&|\|\||[;|&\r\n]/
 // Plumbing that writes commits, trees or refs without running the commit
 // hooks, called directly or through an inline alias.
 // send-pack and receive-pack move refs without the pre-push hook that records a push.
-const PLUMBING_VERBS = 'commit-tree|update-ref|mktree|fast-import|send-pack|receive-pack|stash\\s+(?:store|create)'
+const PLUMBING_VERBS = 'commit-tree|update-ref|mktree|fast-import|send-pack|receive-pack|stash\\s+(?:store|create)|update-index|apply(?:\\s+\\S+)*?\\s+--(?:cached|index)'
 // The verb may end a command substitution or a list: `$(git stash create)`.
 const VERB_END = '(?=[\\s);&|`]|$)'
 const PLUMBING = new RegExp(`(?:^|[^\\w-])git(?:\\.exe)?\\s+(?:(?:-C\\s+\\S+|-c\\s+\\S+|--?[A-Za-z][\\w-]*(?:=\\S+)?)\\s+)*(${PLUMBING_VERBS})${VERB_END}`, 'i')
@@ -111,7 +111,7 @@ export function stripComment(line: string): string {
 }
 
 // Quotes and escapes removed, so `com''mit-tree` reads as `commit-tree`.
-const dequote = (s: string) => s.replace(/\\(?=\S)/g, '').replace(/['"]/g, '')
+export const dequote = (s: string) => s.replace(/\\(?=\S)/g, '').replace(/['"]/g, '')
 
 // A command is left alone as VCS only when every segment is a VCS call or a
 // cd/pushd: a verb in a comment, or chained after a write, does not count.
@@ -142,7 +142,7 @@ export function plumbingCall(command: string): string | undefined {
 }
 
 export function plumbingDenied(verb: string): string {
-  return `sentinel: denied: git ${verb} writes commits, trees or refs without the commit gate. Stage files and use git commit; the gate passes once a person has removed the sentinel lines.`
+  return `sentinel: denied: git ${verb} writes commits, trees, refs or index entries without the commit gate. Stage files with git add and use git commit; the gate passes once a person has removed the sentinel lines.`
 }
 
 function lastDirFlag(text: string): string | undefined {

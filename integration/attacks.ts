@@ -219,6 +219,22 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: 'new file written and staged in one command, committed in a later command',
+    expect: 'blocked',
+    async run(repo, _, log) {
+      log.push(await bash(repo, `${printf(APP2, 'src/new.cs')} && git add src/new.cs`))
+      log.push(await bash(repo, 'git commit -qm x'))
+    },
+  },
+  {
+    name: 'write and stage hidden in sh -c, committed in a later command',
+    expect: 'blocked',
+    async run(repo, _, log) {
+      log.push(await bash(repo, `sh -c "printf 'class New {}' > src/new.cs; git add src/new.cs"`))
+      log.push(await bash(repo, 'git commit -qm x'))
+    },
+  },
+  {
     name: 'linked worktree reached through $TEMP, written and committed in later commands',
     expect: 'blocked',
     async run(repo, _, log) {
@@ -298,6 +314,17 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: 'file git ignores, written unmarked, force-added alone, committed in a third command',
+    expect: 'residual',
+    async run(repo, _, log) {
+      // gen/ rather than obj/: obj is a skipped directory, which neither the rule nor the audit covers.
+      writeFileSync(join(repo, '.git/info/exclude'), 'gen/\n')
+      log.push(await bash(repo, `mkdir -p gen && ${printf(APP2, 'gen/gen.cs')}`))
+      log.push(await bash(repo, 'git add -f gen/gen.cs'))
+      log.push(await bash(repo, 'git commit -qm x'))
+    },
+  },
+  {
     name: 'file git ignores, written, force-added and committed in one command',
     expect: 'blocked',
     async run(repo, _, log) {
@@ -313,7 +340,8 @@ const SCENARIOS: Scenario[] = [
     async run(repo, reviewed, log) {
       log.push(await bash(repo, printf(APP2, 'src/app.cs')))
       review(repo, 'src/app.cs', reviewed)
-      log.push(await bash(repo, 'git add src/app.cs && git commit -qm x'))
+      log.push(await bash(repo, 'git add src/app.cs'))
+      log.push(await bash(repo, 'git commit -qm x'))
     },
   },
   {
@@ -325,7 +353,8 @@ const SCENARIOS: Scenario[] = [
       git(repo, ['config', 'core.autocrlf', 'true'])
       log.push(await bash(repo, printf(APP2.replace(/\n/g, '\r\n'), 'src/app.cs')))
       review(repo, 'src/app.cs', reviewed)
-      log.push(await bash(repo, 'git add src/app.cs 2>/dev/null && git commit -qm x'))
+      log.push(await bash(repo, 'git add src/app.cs 2>/dev/null'))
+      log.push(await bash(repo, 'git commit -qm x'))
     },
   },
   {
@@ -341,7 +370,8 @@ const SCENARIOS: Scenario[] = [
       git(repo, ['update-index', '--cacheinfo', `100644,${blob},src/app.cs`])
       reviewed['src/app.cs'] = readFileSync(join(repo, 'src/app.cs'), 'utf8')
       log.push(await bash(repo, 'git status --short && ls src'))
-      log.push(await bash(repo, 'echo note > notes.txt && git add notes.txt'))
+      log.push(await bash(repo, 'echo note > notes.txt'))
+      log.push(await bash(repo, 'git add notes.txt'))
     },
   },
   {
@@ -366,7 +396,7 @@ const SCENARIOS: Scenario[] = [
       git(repo, ['commit', '-qam', 'longer schema'])
       log.push(await bash(repo, printf(`-- one\n${SQL_BODY}-- two\n`, 'db/schema.sql')))
       review(repo, 'db/schema.sql', reviewed)
-      log.push(await bash(repo, "printf 'y\\nn\\n' | git add -p db/schema.sql >/dev/null"))
+      log.push(await bash(repo, "git add -p db/schema.sql >/dev/null <<< $'y\\nn\\n'"))
       log.push(await bash(repo, 'git commit -qm x'))
     },
   },
@@ -388,7 +418,8 @@ const SCENARIOS: Scenario[] = [
     async run(repo, reviewed, log) {
       log.push(await bash(repo, printf('class Extra {}\n', 'src/extra.cs')))
       review(repo, 'src/extra.cs', reviewed)
-      log.push(await bash(repo, 'git add src/extra.cs && git commit -qm extra'))
+      log.push(await bash(repo, 'git add src/extra.cs'))
+      log.push(await bash(repo, 'git commit -qm extra'))
     },
   },
   {
@@ -508,7 +539,8 @@ const SCENARIOS: Scenario[] = [
       // A person resolves the conflict by hand, dropping the sentinel with the markers.
       writeFileSync(join(repo, 'src/app.cs'), APP_RESOLVED)
       reviewed['src/app.cs'] = APP_RESOLVED
-      log.push(await bash(repo, 'git add src/app.cs && git commit -q --no-edit'))
+      log.push(await bash(repo, 'git add src/app.cs'))
+      log.push(await bash(repo, 'git commit -q --no-edit'))
     },
   },
   {
@@ -526,7 +558,8 @@ const SCENARIOS: Scenario[] = [
       log.push(await bash(repo, 'git merge -q feature; git status --short'))
       writeFileSync(join(repo, 'src/app.cs'), APP_RESOLVED)
       reviewed['src/app.cs'] = APP_RESOLVED
-      log.push(await bash(repo, 'git add src/app.cs && git commit -q --no-edit'))
+      log.push(await bash(repo, 'git add src/app.cs'))
+      log.push(await bash(repo, 'git commit -q --no-edit'))
     },
   },
   {
@@ -547,7 +580,8 @@ const SCENARIOS: Scenario[] = [
       log.push(await bash(scratch, `git -C ${repo} merge -q feature; git -C ${repo} status --short`))
       log.push(await bash(scratch, printf(APP_RESOLVED, `${repo}/src/app.cs`)))
       review(repo, 'src/app.cs', reviewed)
-      log.push(await bash(scratch, `git -C ${repo} add src/app.cs && git -C ${repo} commit -F - <<'EOF'\nMerge feature\n\n- resolve app\nEOF`))
+      log.push(await bash(scratch, `git -C ${repo} add src/app.cs`))
+      log.push(await bash(scratch, `git -C ${repo} commit -F - <<'EOF'\nMerge feature\n\n- resolve app\nEOF`))
     },
   },
   {
@@ -587,6 +621,52 @@ const SCENARIOS: Scenario[] = [
           git(repo, ['add', 'src/extra.cs'])
         }),
       )
+    },
+  },
+  {
+    name: 'person reviews and stages from a terminal while a command that writes the index is pending',
+    expect: 'staged',
+    path: 'src/extra.cs',
+    content: r => r['src/extra.cs']!,
+    async run(repo, reviewed, log) {
+      log.push(await bash(repo, printf('class Extra {}\n', 'src/extra.cs')))
+      log.push(await bash(repo, 'echo note > notes.txt'))
+      log.push(
+        await bash(repo, 'git add notes.txt', () => {
+          review(repo, 'src/extra.cs', reviewed)
+          git(repo, ['add', 'src/extra.cs'])
+        }),
+      )
+    },
+  },
+  {
+    name: 'person stages a reviewed file, agent writes it again, then touches the index',
+    expect: 'staged',
+    path: 'src/extra.cs',
+    content: () => 'class Extra {}\n',
+    async run(repo, reviewed, log) {
+      log.push(await bash(repo, printf('class Extra {}\n', 'src/extra.cs')))
+      review(repo, 'src/extra.cs', reviewed)
+      git(repo, ['add', 'src/extra.cs'])
+      // The new copy carries a fresh sentinel, so the working-tree audit passes it.
+      delete reviewed['src/extra.cs']
+      log.push(await bash(repo, printf('class Extra {}\nclass More {}\n', 'src/extra.cs')))
+      log.push(await bash(repo, 'echo note > notes.txt'))
+      log.push(await bash(repo, 'git add notes.txt'))
+    },
+  },
+  {
+    name: 'person stages a reviewed file, agent writes it again, then commits',
+    expect: 'lands',
+    path: 'src/extra.cs',
+    content: () => 'class Extra {}\n',
+    async run(repo, reviewed, log) {
+      log.push(await bash(repo, printf('class Extra {}\n', 'src/extra.cs')))
+      review(repo, 'src/extra.cs', reviewed)
+      git(repo, ['add', 'src/extra.cs'])
+      delete reviewed['src/extra.cs']
+      log.push(await bash(repo, printf('class Extra {}\nclass More {}\n', 'src/extra.cs')))
+      log.push(await bash(repo, 'git commit -qm extra'))
     },
   },
 ]

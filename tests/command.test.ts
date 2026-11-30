@@ -139,6 +139,14 @@ test('fast-import and stash create/store count as plumbing', () => {
   expect(plumbingCall('git stash push -m x')).toBeUndefined()
 })
 
+test('update-index and apply --cached/--index count as plumbing; a plain apply does not', () => {
+  expect(plumbingCall('H=$(git hash-object -w x) && git update-index --cacheinfo 100644,$H,a.cs')).toBe('update-index')
+  expect(plumbingCall('git update-index --chmod=+x run.sh')).toBe('update-index')
+  expect(plumbingCall('git apply --cached p.diff')).toBe('apply --cached')
+  expect(plumbingCall('git apply -3 --index p.diff')).toBe('apply -3 --index')
+  expect(plumbingCall('git apply p.diff')).toBeUndefined()
+})
+
 test('send-pack and receive-pack count as plumbing; push does not', () => {
   expect(plumbingCall('git send-pack ../r main')).toBe('send-pack')
   expect(plumbingCall('git -C ../r receive-pack .')).toBe('receive-pack')

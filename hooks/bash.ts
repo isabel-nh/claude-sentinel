@@ -6,7 +6,7 @@ import { baselinePath, routeProcessHooks, splitPrologue, withHooks, type Process
 import type { Host } from './host.ts'
 import { baselineFile, captureBaseline, indexEntries, indexPath, notStagedByCommand, parseMoves, parseRewrites, rollBackUnreviewed, rolledBack, stagedUnreviewed, unchangedStaged, type Baseline } from './origin.ts'
 import { mapLimit, scanStagedOrFail } from './scan.ts'
-import { stageCalls, stagingDenied, stagingSentinels } from './stage.ts'
+import { stageCalls, stagingDenied, stagingSentinels, stagingShared, stagingSharedDenied } from './stage.ts'
 
 type Result = { deny?: string; context?: readonly string[] }
 type Next<E, R> = (e: E) => Promise<R>
@@ -21,11 +21,6 @@ export function originCommitBlocked(paths: readonly string[]): string {
   return `Commit blocked: staged content adds lines that no reviewed working-tree copy holds:\n${paths.map(p => `  ${p}\n`).join('')}Write the change into the working tree, where it gets a sentinel for review, and stage it after review.`
 }
 
-export function originUnstaged(paths: readonly string[]): string {
-  return `staging blocked: the staged content of ${paths.join(', ')} adds lines that the reviewed working-tree copy does not hold; unstaged.`
-}
-
-const top = (p: string) => `:(top,literal)${p}`
 const sameRepo = (baselines: readonly Baseline[], root: string) => {
   const own = baselines.find(b => b.root === root)
   return own === undefined ? [] : baselines.filter(b => b.common === own.common)
@@ -83,6 +78,7 @@ async function checked<E extends { command: string }, R extends Result>(ctx: Ctx
   const plumbing = plumbingCall(body)
   if (plumbing !== undefined) return { deny: plumbingDenied(plumbing) } as R
 
+  if (!ps && stagingShared(body)) return { deny: stagingSharedDenied() } as R
   for (const call of ps ? [] : stageCalls(body, cwd, host.home)) {
     const hits = await stagingSentinels(host, call, ctx.table)
     if (hits !== undefined && hits.length > 0) return { deny: stagingDenied(hits) } as R
@@ -148,13 +144,10 @@ async function checked<E extends { command: string }, R extends Result>(ctx: Ctx
       })
     ).flat()
 
-    // Staged content that is not a reviewed copy is unstaged before files are
-    // marked: content written and staged in one command then shows as a
-    // working-tree change and gets its sentinel.
-    // Entries a person staged while the command ran are left alone. With no
-    // record, or a recorded write to an index the command does not own (one
-    // built to be copied over the real index), only entries staged before the
-    // command are.
+    // Staged entries the command did not stage keep their sentinel too: a
+    // person staged them while the command ran. With no record, or a recorded
+    // write to an index the command does not own (one built to be copied over
+    // the real index), only entries staged before the command are kept.
     const indexes = new Map(await Promise.all(moved.map(async root => [root, await indexPath(host, root)] as const)))
     const owned = new Set(await Promise.all(roots.map(root => indexes.get(root) ?? indexPath(host, root))))
     const trusted = moves !== undefined && moves.every(m => m.ref !== 'index' || owned.has(m.top.toLowerCase()))
@@ -171,18 +164,6 @@ async function checked<E extends { command: string }, R extends Result>(ctx: Ctx
       ),
     )
 
-    const stripped: string[] = []
-    await mapLimit(moved, CONCURRENCY, async root => {
-      const group = sameRepo(baselines, root)
-      if (group.length === 0) return
-      const scratch = dir ? `${file}.revs.${moved.indexOf(root)}` : undefined
-      const unreviewed = await stagedUnreviewed(host, root, group, ctx.table, scratch, exempt.get(root))
-      if (unreviewed === undefined || unreviewed.length === 0) return
-      const reset = await host.git(['reset', '-q', '--', ...unreviewed.map(top)], root)
-      if (reset.exitCode !== 0) await ctx.notify(`origin:${root}`, `sentinel (${tool}): could not unstage ${unreviewed.join(', ')} in ${root}.`)
-      else stripped.push(...unreviewed.map(p => `${root.replace(/\/$/, '')}/${p}`))
-    })
-
     const files = new Map(baselines.map(b => [b.root, b.files] as const))
     const changed = (await Promise.all(roots.map(root => changedSince(host, root, start, ctx.table, files.get(root))))).flat()
     await mapLimit(changed, CONCURRENCY, path => applyAndReport(ctx, host, path, tool))
@@ -195,7 +176,6 @@ async function checked<E extends { command: string }, R extends Result>(ctx: Ctx
       else await ctx.notify(`staging:${root}`, `sentinel (${tool}): staged-file ${outcome.failed} failed in ${root}; staging was not checked.`)
     })
     if (blocked.length > 0) context.push(stagingBlocked(blocked))
-    if (stripped.length > 0) context.push(originUnstaged(stripped))
     return context.length === 0 ? result : { ...result, context: [...(result.context ?? []), ...context] }
   } finally {
     if (exported) await processEnv!.set('SENTINEL_BASELINE', undefined)
