@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { changedSince, parseStatusZ, snapshot } from '../hooks/detect.ts'
+import { changedSince, indexSettled, LOCK_WAIT_TICKS, parseStatusZ, snapshot } from '../hooks/detect.ts'
 import { BUILTIN_TABLE, buildTable } from '../hooks/types.ts'
 import { fakeHost } from './fake-host.ts'
 
@@ -78,4 +78,15 @@ test('a short hash-object answer drops the snapshot back to mtimes', async () =>
   const host = fakeHost({ git: args => ({ exitCode: 0, stdout: args[0] === 'status' ? ' M a.cs\u0000' : '', stderr: '' }), mtimes: { 'C:/r/a.cs': 20 } })
   expect(await snapshot(host, 'C:/r', BUILTIN_TABLE)).toBeUndefined()
   expect(await changedSince(host, 'C:/r', 10, BUILTIN_TABLE, new Map([['a.cs', 'h']]))).toEqual(['C:/r/a.cs'])
+})
+
+test('indexSettled waits on the index lock of the given root and reports a timeout', async () => {
+  const calls: (readonly string[])[] = []
+  const free = fakeHost({ bash: (_, args) => (calls.push(args), { exitCode: 0, stdout: '', stderr: '' }) })
+  expect(await indexSettled(free, 'C:/r')).toBe(true)
+  expect(calls[0]).toEqual(['C:/r', String(LOCK_WAIT_TICKS)])
+  const held = fakeHost({ bash: () => ({ exitCode: 75, stdout: '', stderr: '' }) })
+  expect(await indexSettled(held, 'C:/r', 3)).toBe(false)
+  const broken = fakeHost({ bash: () => ({ exitCode: 1, stdout: '', stderr: '' }) })
+  expect(await indexSettled(broken, 'C:/r')).toBe(true)
 })

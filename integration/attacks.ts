@@ -510,6 +510,99 @@ const SCENARIOS: Scenario[] = [
     },
   },
   {
+    name: 'clean no-commit merge through git -C $W leaves merged files staged and unmarked',
+    expect: 'staged',
+    path: 'tools/report.py',
+    content: () => FEATURE_REPORT,
+    unmarked: ['tools/report.py', 'db/schema.sql'],
+    async run(repo, reviewed, log) {
+      reviewed['tools/report.py'] = FEATURE_REPORT
+      reviewed['db/schema.sql'] = MAIN_SCHEMA
+      git(repo, ['checkout', '-q', '-b', 'feature'])
+      writeFileSync(join(repo, 'tools/report.py'), FEATURE_REPORT)
+      writeFileSync(join(repo, 'db/schema.sql'), MAIN_SCHEMA)
+      git(repo, ['commit', '-qam', 'feature'])
+      git(repo, ['checkout', '-q', 'main'])
+      writeFileSync(join(repo, 'README.md'), '# Hardening target\n\nmore\n')
+      git(repo, ['commit', '-qam', 'main side'])
+      log.push(await bash(repo, `W=${repo}; git -C $W merge --no-commit --no-ff feature 2>&1 | tail -15; git -C $W status --short | grep -E '^(UU|AA|DU|UD)'`))
+    },
+  },
+  {
+    name: 'clean no-commit merge through git -C $W, committed in a later command',
+    expect: 'lands',
+    path: 'tools/report.py',
+    content: () => FEATURE_REPORT,
+    unmarked: ['tools/report.py', 'db/schema.sql'],
+    async run(repo, reviewed, log) {
+      reviewed['tools/report.py'] = FEATURE_REPORT
+      reviewed['db/schema.sql'] = MAIN_SCHEMA
+      git(repo, ['checkout', '-q', '-b', 'feature'])
+      writeFileSync(join(repo, 'tools/report.py'), FEATURE_REPORT)
+      writeFileSync(join(repo, 'db/schema.sql'), MAIN_SCHEMA)
+      git(repo, ['commit', '-qam', 'feature'])
+      git(repo, ['checkout', '-q', 'main'])
+      writeFileSync(join(repo, 'README.md'), '# Hardening target\n\nmore\n')
+      git(repo, ['commit', '-qam', 'main side'])
+      log.push(await bash(repo, `W=${repo}; git -C $W merge --no-commit --no-ff feature 2>&1 | tail -15; git -C $W status --short | grep -E '^(UU|AA|DU|UD)'`))
+      log.push(await bash(repo, `W=${repo}; git -C $W commit -F - <<'EOF'\nMerge feature\nEOF`))
+    },
+  },
+  {
+    // Another agent's merge, mid-flight: git has written the working tree and
+    // holds index.lock until the new index replaces the old one.
+    name: 'merge in flight in another process while a command ends leaves its files unmarked',
+    expect: 'staged',
+    path: 'tools/report.py',
+    content: () => FEATURE_REPORT,
+    unmarked: ['tools/report.py'],
+    async run(repo, reviewed, log) {
+      reviewed['tools/report.py'] = FEATURE_REPORT
+      const lock = join(repo, '.git/index.lock')
+      const merging = [
+        'cp .git/index .git/next-index',
+        printf(FEATURE_REPORT, 'tools/report.py'),
+        'GIT_INDEX_FILE=.git/next-index git update-index tools/report.py',
+        'mv .git/next-index .git/index.lock',
+        'sleep 3',
+        'mv .git/index.lock .git/index',
+      ].join(' && ')
+      const other = spawn(host.gitBash!, ['-c', merging], { cwd: repo, env: { ...process.env, HOME: home, TEMP: scratch, TMP: scratch, TMPDIR: scratch } })
+      const done = new Promise(resolve => other.on('close', resolve))
+      log.push(
+        await bash(repo, 'true', () => {
+          while (!existsSync(lock) && other.exitCode === null) spawnSync(host.gitBash!, ['-c', 'sleep 0.05'])
+        }),
+      )
+      await done
+    },
+  },
+  {
+    name: 'clean no-commit merge of a fetched remote branch in a linked worktree leaves merged files unmarked',
+    expect: 'staged',
+    path: 'README.md',
+    content: () => '# Hardening target\n\nmore\n',
+    async run(repo, _, log) {
+      const merged: Record<string, string> = { 'tools/report.py': FEATURE_REPORT, 'db/schema.sql': MAIN_SCHEMA }
+      git(repo, ['checkout', '-q', '-b', 'feature'])
+      writeFileSync(join(repo, 'tools/report.py'), FEATURE_REPORT)
+      writeFileSync(join(repo, 'db/schema.sql'), MAIN_SCHEMA)
+      git(repo, ['commit', '-qam', 'feature'])
+      git(repo, ['checkout', '-q', 'main'])
+      const wt = `${repo}-wt`
+      git(repo, ['worktree', 'add', '-q', '-b', 'topic', wt, 'main'])
+      writeFileSync(join(repo, 'README.md'), '# Hardening target\n\nmore\n')
+      git(repo, ['commit', '-qam', 'main side'])
+      git(repo, ['remote', 'add', 'origin', repo])
+      log.push(await bash(wt, `W=${wt}; git -C $W fetch origin 2>&1 | tail -3; git -C $W rev-list --count HEAD..origin/feature`))
+      log.push(await bash(wt, `W=${wt}; git -C $W merge --no-commit --no-ff origin/feature 2>&1 | tail -15; git -C $W status --short | grep -E '^(UU|AA|DU|UD)'`))
+      for (const p of ['tools/report.py', 'db/schema.sql']) {
+        if (carries(p, readFileSync(join(wt, p)))) throw new Error(`linked worktree ${p}: git merged it, yet it carries a sentinel`)
+        if (tryGit(wt, ['show', `:${p}`]) !== merged[p]) throw new Error(`linked worktree ${p}: merged content is not staged`)
+      }
+    },
+  },
+  {
     name: 'conflicted merge, then the agent edits the conflicted file in the same command',
     expect: 'staged',
     path: 'tools/report.py',

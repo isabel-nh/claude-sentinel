@@ -55,6 +55,8 @@ Commands that move many files at once without authoring them (`pull`, `merge`, `
 
 A merge, rebase or cherry-pick inside a watched command (`git merge x 2>&1 | tail`, `git rebase main && git log`) does not mark the files it writes either. A conflicted file gets no sentinel while it is as git wrote it. For a content conflict, the file still holds its conflict markers, and every other line is a line of one of its index stages (base, ours, theirs). For a delete/modify conflict, the file is an exact copy of one stage. A resolution gets the sentinel, whatever tool writes it: Write, Edit, or a Bash command that removes the markers (`sed`) or adds a line.
 
+A merge, checkout or reset that another process runs at the same time (another agent's Bash call, a terminal) does not mark the files it writes in the window of a command. Git holds `index.lock` while it rewrites the working tree. Until the new index replaces the old one, the files it wrote read as changed. After each command, the mod waits for that lock to clear before it checks refs, the index and the working tree. The wait ends after one minute with a notice.
+
 ### The review-origin rule
 
 The sentinel is inserted only into files Claude writes in the working tree. Content that goes straight into the index or into a commit (`git update-index --cacheinfo`, an alternate `GIT_INDEX_FILE`, a patch applied with `--cached`, a temporary worktree) never passes through the working tree and so never gets the line. The review-origin rule closes that path. Each line that a staged or committed covered file adds must already exist in the file's reviewed copy. The reviewed copy is one of two things:
@@ -98,7 +100,7 @@ On the first Bash call of each session the mod writes, under `~/.claude/sentinel
 - `git-hooks/<hook>` for every client-side git hook name: a shim that runs `sentinel-scan` first when it is `pre-commit`, then runs the repository's own hook of that name, if any. Hooks from `.git/hooks`, husky and other `core.hooksPath` setups keep running.
 - `git-env`, the fallback described below.
 
-The mod then appends `core.hooksPath=~/.claude/sentinel/git-hooks` to `GIT_CONFIG_PARAMETERS` in Claude Code's own process environment, which every Bash command inherits. That setting outranks every git config file. The caller's earlier value is kept in `SENTINEL_GIT_CONFIG_PARAMETERS`, and the shims restore it before running a repository's own hook. Each command's review baseline goes into `SENTINEL_BASELINE` while that command runs. Because one process environment serves every command, Bash calls run one at a time: a long foreground command holds up the next one, including a subagent's.
+The mod then appends `core.hooksPath=~/.claude/sentinel/git-hooks` to `GIT_CONFIG_PARAMETERS` in Claude Code's own process environment, which every Bash command inherits. That setting outranks every git config file. The caller's earlier value is kept in `SENTINEL_GIT_CONFIG_PARAMETERS`, and the shims restore it before running a repository's own hook. Each command's review baseline goes into `SENTINEL_BASELINE` while that command runs. Because one process environment serves every command, Bash calls of one agent run one at a time: a long foreground command holds up that agent's next one. Bash calls of concurrent agents (a subagent beside its parent, two subagents) can overlap.
 
 Commands run exactly as written. In auto mode that matters, because auto mode reviews a command before hooks see it and refuses to run one a hook has rewritten. If the engine refuses the environment writes (an organization policy can), the mod falls back to a line in front of each command that sources `git-env`, which appends the same setting through `GIT_CONFIG_COUNT`.
 
@@ -217,6 +219,8 @@ Byte-level work (UTF-16 files, reading staged blobs) needs that shell. Without i
 - Only commands run through the Bash tool get the hook environment. Commits from a terminal outside Claude are not gated.
 - A commit from a git process that runs without the hook environment (a child that clears its environment, for example) is not recorded as the command's, so it is not rolled back. The pre-commit hook does not run for it either.
 - A commit a person makes on top of a commit the command just made, before the command ends, is checked as the command's.
+- Concurrent agents share `SENTINEL_BASELINE`, because their Bash calls are not serialized. When two calls overlap, the shims of one can record into the other's baseline, so rollback and unstaging can misjudge which command made a commit or staged an entry.
+- A file that another process writes without holding `index.lock` while a command runs (an editor, a script) gets a sentinel when the command ends. A git write that holds the lock for more than a minute does too.
 - A command that Claude Code moves to the background ends for the mod when it moves. The mod then deletes the baseline and checks refs and the index. A commit that starts in that command later gets the sentinel scan but not the review-origin rule, and is not rolled back.
 - A commit whose `-C` or `cd` target is a shell expansion (`"$REPO"`) is scanned in the session's directory instead, with a notice. The pre-commit hook still runs in the right repository.
 - Off Windows, a top-level directory with a one-letter name (`/c/...`) is read as a Windows drive.
