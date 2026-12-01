@@ -13,6 +13,6 @@ export type PaneView =
 
 declare module 'claude-code' {
   interface PluginState {
-    sentinel: { view: Shaped<PaneView> }
+    sentinel: { view: Shaped<PaneView>; seen: number }
   }
 }

@@ -1,17 +1,20 @@
 import type { Register } from 'claude-code'
 import { onBash, onPowerShell } from './bash.ts'
 import type { Ctx } from './ctx.ts'
-import { compileWrapper, normalizeDrive } from './command.ts'
+import { compileWrapper, normalizeDrive, repoOf } from './command.ts'
 import { onEdit, onWrite } from './edit-write.ts'
 import { GATE_TOOL, gateStatus } from './gate-tool.ts'
 import { installHooks, type Install } from './git-hooks.ts'
 import { cachedHost, type HostIO } from './host.ts'
 import { sessionNotifier } from './notify.ts'
 import { PANE, registerPane } from './pane.tsx'
+import { reloadNotice, unseenEdits } from './reload.ts'
 import { runSelftest } from './selftest.ts'
 import { buildTable, type Problem } from './types.ts'
 
 const GATE = `mcp__sentinel__${GATE_TOOL.name}`
+// When a copy of the mod last ran a hook in this session.
+const SEEN = { plugin: 'sentinel', key: 'seen' } as const
 const HANDLED = new Set(['Write', 'Edit', 'MultiEdit', 'Bash', 'PowerShell', GATE])
 
 // One tool.call hook for every tool this mod watches: the loader forbids
@@ -31,6 +34,27 @@ export const register: Register = (on, options) => {
       $.command.register({ name: 'sentinel-selftest', description: 'Check sentinel insertion and the commit scan against a scratch repo.' }),
       $.command.register({ name: PANE, description: 'Edit the sentinel file types.' }),
     ])
+    // $.state outlives a reload: a value here means an earlier copy of the
+    // mod ran in this session, and edits since its last hook run went unseen.
+    const { value: since } = await $.state.get(SEEN)
+    await $.state.set(SEEN, await $.clock.now())
+    if (since !== undefined) {
+      const io: HostIO = {
+        run: (argv, init) => $.process.run(argv, init),
+        exists: path => $.fs.exists(path),
+        stat: path => $.fs.stat(path),
+        readBase64: async path => (await $.fs.read(path, { as: 'bytes' })).base64,
+        writeText: (path, text) => $.fs.write(path, text),
+        now: () => $.clock.now(),
+      }
+      const host = await cachedHost(io)
+      const root = await repoOf(host, normalizeDrive(e.cwd))
+      const unseen = root === undefined ? [] : await unseenEdits(host, root, since, table)
+      if (unseen.length > 0) {
+        const text = reloadNotice(unseen)
+        await Promise.allSettled([$.ui.toast(text), $.session.append({ message: { type: 'system', content: [{ type: 'text', text }] } })])
+      }
+    }
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -51,6 +75,11 @@ export const register: Register = (on, options) => {
 
   on('tool.call', async ($, e, next) => {
     if (!HANDLED.has(e.tool)) return next(e)
+    // A failed write must not skip the checks below.
+    await $.clock
+      .now()
+      .then(now => $.state.set(SEEN, now))
+      .catch(() => undefined)
     const io: HostIO = {
       run: (argv, init) => $.process.run(argv, init),
       exists: path => $.fs.exists(path),
