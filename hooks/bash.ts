@@ -1,6 +1,6 @@
 import { bypassDenied, classify, findRoots, hookBypass, normalizeDrive, plumbingCall, plumbingDenied } from './command.ts'
 import { applyAndReport, type Ctx } from './ctx.ts'
-import { changedSince } from './detect.ts'
+import { changedSince, indexSettled } from './detect.ts'
 import { unstageSentinels } from './gate-tool.ts'
 import { baselinePath, routeProcessHooks, splitPrologue, withHooks, type ProcessEnv } from './git-hooks.ts'
 import type { Host } from './host.ts'
@@ -126,6 +126,11 @@ async function checked<E extends { command: string }, R extends Result>(ctx: Ctx
     // Refused below (auto mode, a permission rule): nothing ran, so nothing is checked.
     if (result.deny !== undefined) return result
     const context: string[] = []
+
+    // Bash calls of concurrent agents are not serialized: let another
+    // process's git write finish before judging refs, index and files.
+    const unsettled = (await mapLimit(before, CONCURRENCY, async root => ((await indexSettled(host, root)) ? [] : [root]))).flat()
+    for (const root of unsettled) await ctx.notify(`lock:${root}`, `sentinel (${tool}): another git process held the index lock in ${root} for over a minute; files it writes may get a sentinel.`)
 
     // Branches the command moved onto unreviewed commits go back first, so
     // the content they carried shows up below as working-tree changes.

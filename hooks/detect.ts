@@ -56,6 +56,17 @@ export async function gitConflictCopy(host: Host, root: string, entry: StatusEnt
   return marked && lines.every(l => l === '' || seen.has(l) || CONFLICT_MARKER.test(l))
 }
 
+export const LOCK_WAIT_TICKS = 600
+const LOCK_WAIT = 'f=$(git -C "$1" rev-parse --path-format=absolute --git-path index.lock) || exit 0; i=0; while [ -e "$f" ]; do [ "$i" -ge "$2" ] && exit 75; sleep 0.1; i=$((i+1)); done'
+
+// Another git process (a merge another agent runs, a checkout in a terminal)
+// holds index.lock while it rewrites the working tree. Until its new index
+// lands, status reports every file it wrote as changed. false: the lock
+// outlasted the wait (60 s by default). A failed check fails open.
+export async function indexSettled(host: Host, root: string, ticks = LOCK_WAIT_TICKS): Promise<boolean> {
+  return (await host.bash(LOCK_WAIT, [root, String(ticks)])).exitCode !== 75
+}
+
 // Raw bytes (--no-filters), one hash per path; undefined unless every path
 // hashed. `write` also stores each blob, so its content can be read back later.
 export async function hashAll(host: Host, root: string, paths: readonly string[], write = false): Promise<string[] | undefined> {
