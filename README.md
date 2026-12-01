@@ -194,6 +194,12 @@ An invalid pattern gates nothing and is reported once per session.
 
 The pane's Add view offers presets: `.md` markdown, `.json` json-property, `.jsonc` `//` with an opening-bracket skip, `.css` `/* */`, and `.html` and `.xml` `<!-- -->`. None is on by default, because files that a Bash command changes are marked too. For example, `.json` turned on would mark `package-lock.json` after every `npm install`.
 
+## Reloads
+
+While the mod is not loaded, no hook sees a tool call. That happens between an unload and the next load, for example at `/reload-plugins` or after `claude plugin update`. In one observed case the mod stayed unloaded until the next prompt. Edits made in that time get no sentinel line.
+
+Each hook run records the time in the session's state, which a reload keeps. When the mod loads into a session that an earlier copy ran in, it lists the covered files in the session's repository that git reports as changed, were modified after that time, and carry no sentinel. A notice names them, up to 20. The mod does not mark them: a person's edits in that time look the same. Review each file, or edit it again so the mod marks it.
+
 ## Behavior on failure
 
 The mod fails open. If git, the shell, or a file read fails, the tool call goes ahead and a notice says what was skipped. A crash never denies a call. The one deliberate denial is a commit, or an edit, that the rules above refuse. The exception is the pre-commit hook's working-tree check: if it cannot run, it blocks the commit. A commit that a longer command makes has no other check of those copies.
@@ -231,6 +237,7 @@ Byte-level work (UTF-16 files, reading staged blobs) needs that shell. Without i
 - Turning a type off also stops the commit scan for it, so existing sentinels in files of that type pass the gate.
 - A `json-property` file whose top level is not an object (for example a `.json` file that starts with `[`), or whose opening brace shares its line, is skipped with a notice.
 - An ignored file that stops being ignored through a Write or Edit to an ignore file outside the repository (the global `core.excludesFile`), or through a Bash command that runs without a content snapshot (more than 2,000 changed files), is not marked. A later Bash command then holds its unmarked content as a reviewed copy.
+- A file edited while the mod is not loaded gets no sentinel. The reload notice names it only when it is in the session's repository, is still changed in the working tree when the mod loads again, and has a modification time after the earlier copy's last hook run. A later Bash command holds its unmarked content as a reviewed copy. A process restart clears the session's state, so a restart in place of a reload gives no notice.
 - The ignore test for the review-origin rule runs only on files that a change adds, and on at most 500 of them per check. If a change adds more than 500 covered files, none is skipped. A path with a line break is never skipped.
 - A file that the committed ignore rules ignore gets no sentinel and is not judged when force-added. A person who commits a `.gitignore` pattern accepts that the files under it are not reviewed.
 - File-name keys match case-sensitively: `MAKEFILE` does not match `Makefile`. Extension keys match regardless of case, so `A.CS` is a `.cs` file.
