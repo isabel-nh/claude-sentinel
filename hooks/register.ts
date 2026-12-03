@@ -93,6 +93,7 @@ export const register: Register = (on, options) => {
       cwd: () => $.session.cwd(),
       wrapper,
       table,
+      signal: next.signal,
       notify: sessionNotifier(text =>
         Promise.allSettled([$.ui.toast(text), $.session.append({ message: { type: 'system', content: [{ type: 'text', text }] } })]),
       ),

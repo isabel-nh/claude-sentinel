@@ -204,6 +204,8 @@ Each hook run records the time in the session's state, which a reload keeps. Whe
 
 The mod fails open. If git, the shell, or a file read fails, the tool call goes ahead and a notice says what was skipped. A crash never denies a call. The one deliberate denial is a commit, or an edit, that the rules above refuse. The exception is the pre-commit hook's working-tree check: if it cannot run, it blocks the commit. A commit that a longer command makes has no other check of those copies.
 
+If the engine abandons a Bash call (a sibling call failed, or a person pressed Stop), the mod returns at once. A call still waiting for its turn is refused, and its command does not run. A command already running finishes, and the checks after it still run, but the hook does not wait for them. The next command waits until those checks end. The engine counts a hook that keeps running after its call is abandoned as a runaway plugin, and then fails every hook in the hooks worker.
+
 ## Platforms
 
 - **Windows:** uses the Git Bash that ships with Git for Windows, found from `git --exec-path`. `bash` on PATH is never used there, because it may be WSL's.
@@ -226,6 +228,7 @@ Byte-level work (UTF-16 files, reading staged blobs) needs that shell. Without i
 - A commit from a git process that runs without the hook environment (a child that clears its environment, for example) is not recorded as the command's, so it is not rolled back. The pre-commit hook does not run for it either.
 - A commit a person makes on top of a commit the command just made, before the command ends, is checked as the command's.
 - Concurrent agents share `SENTINEL_BASELINE`, because their Bash calls are not serialized. When two calls overlap, the shims of one can record into the other's baseline, so rollback and unstaging can misjudge which command made a commit or staged an entry.
+- After an abandoned call returns, the checks for its running command go on without the call. If they fail, no notice reaches the agent.
 - A file that another process writes without holding `index.lock` while a command runs (an editor, a script) gets a sentinel when the command ends. A git write that holds the lock for more than a minute does too.
 - A command that Claude Code moves to the background ends for the mod when it moves. The mod then deletes the baseline and checks refs and the index. A commit that starts in that command later gets the sentinel scan but not the review-origin rule, and is not rolled back.
 - A commit whose `-C` or `cd` target is a shell expansion (`"$REPO"`) is scanned in the session's directory instead, with a notice. The pre-commit hook still runs in the right repository.
