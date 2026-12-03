@@ -10,7 +10,8 @@ import type { Table } from './types.ts'
 // it pay for the Git Bash probe. `wrapper` is the compiled commitWrapper option,
 // `table` the file types built from the fileTypes option. `hooksEnv` answers
 // the shim directory and git-env file when the hook shims are installed.
-// `processEnv` reaches the environment Bash children inherit.
+// `processEnv` reaches the environment Bash children inherit. `signal` is the
+// dispatch's `next.signal`: it aborts when the engine abandons the call.
 export type Ctx = {
   host: () => Promise<Host>
   notify: Notify
@@ -19,6 +20,7 @@ export type Ctx = {
   table: Table
   hooksEnv?: () => Promise<HookPaths | undefined>
   processEnv?: ProcessEnv
+  signal?: AbortSignal
 }
 
 export async function applyAndReport(ctx: Ctx, host: Host, path: string, hook: string): Promise<void> {

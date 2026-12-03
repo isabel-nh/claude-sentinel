@@ -38,13 +38,36 @@ export async function onPowerShell<E extends { command: string }, R extends Resu
   return onBash(ctx, e, next, 'PowerShell')
 }
 
+export function cancelled(tool: 'Bash' | 'PowerShell'): string {
+  return `sentinel (${tool}): the call was abandoned before the command ran; the command did not run.`
+}
+
 // With the hooks in the process environment, SENTINEL_BASELINE is one value
 // for every child: Bash commands run one at a time, so each sees its own.
+// An abandoned call leaves the queue at once: the engine counts a hook that
+// runs on past its aborted signal as a runaway, and then fails every hook in
+// the worker. Its entry skips its turn; one already running finishes in the
+// queue, so the next command still waits for it.
+export function abandoned(tool: 'Bash' | 'PowerShell'): string {
+  return `sentinel (${tool}): the call was abandoned while the command ran; its checks go on without the call.`
+}
+
 let queue: Promise<unknown> = Promise.resolve()
-function serial<T>(f: () => Promise<T>): Promise<T> {
-  const run = queue.then(f, f)
+function serial<T>(f: () => Promise<T>, signal: AbortSignal | undefined, skip: (started: boolean) => T): Promise<T> {
+  let started = false
+  const turn = () => (signal?.aborted ? skip(false) : ((started = true), f()))
+  const run = queue.then(turn, turn)
   queue = run.catch(() => undefined)
-  return run
+  if (signal === undefined) return run
+  return new Promise<T>((resolve, reject) => {
+    const abort = () => resolve(skip(started))
+    if (signal.aborted) return abort()
+    signal.addEventListener('abort', abort, { once: true })
+    run.then(
+      v => (signal.removeEventListener('abort', abort), resolve(v)),
+      err => (signal.removeEventListener('abort', abort), reject(err)),
+    )
+  })
 }
 
 export async function onBash<E extends { command: string }, R extends Result>(ctx: Ctx, e: E, next: Next<E, R>, tool: 'Bash' | 'PowerShell' = 'Bash'): Promise<R> {
@@ -56,7 +79,8 @@ export async function onBash<E extends { command: string }, R extends Result>(ct
   // Routed: the hooks ride in the process environment and the command runs as
   // written. Otherwise a prologue in front of the command carries them.
   const routed = paths !== undefined && ctx.processEnv !== undefined && (await routeProcessHooks(ctx.processEnv, paths.dir))
-  return routed ? serial(() => checked(ctx, e, next, tool, paths.env, ctx.processEnv)) : checked(ctx, e, next, tool, paths?.env, undefined)
+  const skip = (started: boolean) => ({ deny: started ? abandoned(tool) : cancelled(tool) }) as R
+  return routed ? serial(() => checked(ctx, e, next, tool, paths.env, ctx.processEnv), ctx.signal, skip) : checked(ctx, e, next, tool, paths?.env, undefined)
 }
 
 async function checked<E extends { command: string }, R extends Result>(ctx: Ctx, e: E, next: Next<E, R>, tool: 'Bash' | 'PowerShell', env: string | undefined, processEnv: ProcessEnv | undefined): Promise<R> {
@@ -122,6 +146,7 @@ async function checked<E extends { command: string }, R extends Result>(ctx: Ctx
   try {
     const stamps = new Map(await Promise.all(before.map(async root => [root, await indexStamp(host, root)] as const)))
     const start = await host.now()
+    if (ctx.signal?.aborted) return { deny: cancelled(tool) } as R
     const result = await next(run)
     // Refused below (auto mode, a permission rule): nothing ran, so nothing is checked.
     if (result.deny !== undefined) return result
